@@ -63,6 +63,9 @@
   "functions": {
     "api/admin-mail.ts": {
       "maxDuration": 30
+    },
+    "api/email-automation.ts": {
+      "maxDuration": 60
     }
   }
 }

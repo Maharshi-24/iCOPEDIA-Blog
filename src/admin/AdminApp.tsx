@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import {
-  Activity, BarChart3, Inbox, Gauge, LayoutGrid, Megaphone, Bell, Building2, Globe, LayoutDashboard, LogOut, Mail, Menu, MessagesSquare, Newspaper, ShieldCheck, Smartphone, UserCheck, Users, Video, X,
+  Activity, BarChart3, MailCheck, Inbox, Gauge, LayoutGrid, Megaphone, Bell, Building2, Globe, LayoutDashboard, LogOut, Mail, Menu, MessagesSquare, Newspaper, ShieldCheck, Smartphone, UserCheck, Users, Video, X,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Toaster } from '@/components/ui/sonner';
@@ -13,6 +13,7 @@ import Analytics from './pages/Analytics';
 import LoginAccess from './pages/LoginAccess';
 import Notifications from './pages/Notifications';
 import EmailPage from './pages/Email';
+import AutomatedEmails from './pages/AutomatedEmails';
 import Versions from './pages/Versions';
 import UsersPage from './pages/Users';
 import Companies from './pages/Companies';
@@ -42,6 +43,7 @@ const NAV = [
   { to: 'login-access', label: 'Login activity', icon: UserCheck, element: <LoginAccess /> },
   { to: 'notifications', label: 'Notifications', icon: Bell, element: <Notifications /> },
   { to: 'email', label: 'Email', icon: Mail, element: <EmailPage /> },
+  { to: 'automated-emails', label: 'Automated emails', icon: MailCheck, element: <AutomatedEmails /> },
   { to: 'contact', label: 'Contact messages', icon: Inbox, element: <ContactMessages /> },
   { to: 'versions', label: 'App versions', icon: Smartphone, element: <Versions /> },
   { to: 'users', label: 'Users & roles', icon: Users, element: <UsersPage /> },
@@ -170,7 +172,7 @@ function Shell() {
 
       <main className="px-4 py-6 sm:px-6 lg:ml-60 lg:px-10 lg:py-8">
         {/* The mail client is a three-pane app and needs the full width. */}
-        <div className={cn('mx-auto', location.pathname.startsWith('/admin/email') ? 'max-w-[1600px]' : 'max-w-6xl')}>
+        <div className={cn('mx-auto', (location.pathname.startsWith('/admin/email') || location.pathname.startsWith('/admin/automated-emails')) ? 'max-w-[1600px]' : 'max-w-6xl')}>
           <Routes>
             {NAV.map(({ to, element }) => (
               <Route key={to} index={to === ''} path={to === '' ? undefined : to} element={element} />

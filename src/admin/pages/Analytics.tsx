@@ -5,6 +5,7 @@ import {
 import { supabase } from '@/lib/supabase';
 import { cn } from '@/lib/utils';
 import { Empty, Loading, PageHeader, Panel } from '../shared';
+import { EmailAnalyticsSection } from './emailShared';
 
 // Totals only: admin_usage_analytics() never returns a single person's rows.
 
@@ -118,6 +119,7 @@ export default function Analytics() {
       {error && <p className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">Couldn't load analytics: {error}</p>}
       {!data && !error && <Loading />}
       {data && <Body data={data} />}
+      <div className="mt-10"><EmailAnalyticsSection days={days} /></div>
     </>
   );
 }
