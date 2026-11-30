@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import { EyeOff, ExternalLink, Eye, Star } from 'lucide-react';
+import { EyeOff, ExternalLink, Eye, Search, Sparkles, Star } from 'lucide-react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { supabase } from '@/lib/supabase';
-import { attempt, Empty, fmtDate, Loading, PageHeader, Panel, Pill } from '../shared';
+import { attempt, Empty, fmtDate, Loading, PageHeader, Panel, Pill, Spinner } from '../shared';
 
 type Article = {
   id: string; title: string; summary: string | null; source_name: string | null; source_url: string | null;
@@ -16,9 +18,38 @@ const TABS = [
   { key: 'rejected', label: 'Rejected by AI' },
 ] as const;
 
+// Why the fetch-news job turned an article down (reject_reason), in plain words.
+const REASONS: Record<string, string> = {
+  'off-topic': 'Not about industrial / protective coatings',
+  'low score': 'Relevant, but scored too low to make the cut',
+  repeat: 'Same story as one already in the app',
+  merged: 'Merged into another article on the same story',
+  baseline: 'Old link found on the first scan of this source',
+  robots: 'The site blocks automated reading',
+  'no text': 'Source page had too little text to write from',
+};
+const reasonText = (r: string | null) => (r ? REASONS[r] ?? r : 'No reason recorded');
+
+/**
+ * Admin override: fetch-news writes the article from its source with Gemini
+ * (skipping the relevance check) and publishes it at the top of the app's
+ * News list. Takes 10-40 s. No push is sent.
+ */
+async function writeAndPublish(id: string): Promise<string> {
+  const { data, error } = await supabase.functions.invoke('fetch-news', { body: { rescue: id } });
+  if (error) {
+    const ctx = (error as { context?: Response }).context;
+    const body = ctx && typeof ctx.json === 'function' ? await ctx.json().catch(() => null) : null;
+    throw new Error(body?.error || error.message);
+  }
+  return (data as { published: string }).published;
+}
+
 export default function News() {
   const [tab, setTab] = useState<(typeof TABS)[number]['key']>('published');
   const [rows, setRows] = useState<Article[] | null>(null);
+  const [writing, setWriting] = useState<string | null>(null);
+  const [q, setQ] = useState('');
 
   const load = useCallback(async () => {
     setRows(null);
@@ -32,6 +63,22 @@ export default function News() {
   async function patch(a: Article, values: Partial<Article>, msg: string) {
     if (await attempt(() => supabase.from('news_articles').update(values).eq('id', a.id), msg)) load();
   }
+
+  async function rescue(a: Article) {
+    setWriting(a.id);
+    const t = toast.loading('Writing the article from its source… (up to 40 s)');
+    try {
+      const headline = await writeAndPublish(a.id);
+      toast.success(`Live in the app: “${headline}”`, { id: t });
+      load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e), { id: t, duration: 8000 });
+    }
+    setWriting(null);
+  }
+
+  const shown = rows?.filter((a) => !q.trim()
+    || `${a.title} ${a.source_name ?? ''}`.toLowerCase().includes(q.trim().toLowerCase())) ?? null;
 
   return (
     <>
@@ -47,10 +94,20 @@ export default function News() {
           </button>
         ))}
       </div>
+      {tab === 'rejected' && (
+        <p className="mb-4 max-w-3xl text-sm text-slate-500">
+          Think the AI got one wrong? <span className="font-medium text-slate-700">Write &amp; publish</span> has it write the article from the
+          source and puts it at the top of News in the app straight away (no notification is sent).
+        </p>
+      )}
       <Panel>
-        {!rows ? <Loading /> : rows.length === 0 ? <Empty>Nothing here.</Empty> : (
+        <div className="relative mb-3 sm:max-w-xs">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search title or source" className="pl-9" />
+        </div>
+        {!shown ? <Loading /> : shown.length === 0 ? <Empty>Nothing here.</Empty> : (
           <div className="divide-y divide-slate-100">
-            {rows.map((a) => (
+            {shown.map((a) => (
               <div key={a.id} className="flex gap-4 py-3">
                 {a.image_url
                   ? <img src={a.image_url} alt="" className="hidden h-16 w-24 shrink-0 rounded-md object-cover sm:block" loading="lazy" />
@@ -62,7 +119,7 @@ export default function News() {
                     {a.tags?.slice(0, 2).map((t) => <Pill key={t}>{t}</Pill>)}
                   </div>
                   {a.status === 'rejected'
-                    ? <p className="mt-0.5 text-sm text-slate-500">Rejected: {a.reject_reason || 'no reason recorded'}</p>
+                    ? <p className="mt-0.5 text-sm text-slate-500">Rejected: {reasonText(a.reject_reason)}</p>
                     : a.summary && <p className="mt-0.5 line-clamp-2 text-sm text-slate-600">{a.summary}</p>}
                   <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-slate-400">
                     {fmtDate(a.published_at ?? a.created_at)}
@@ -87,6 +144,14 @@ export default function News() {
                   {a.status !== 'published' && a.body && (
                     <Button variant="ghost" size="sm" onClick={() => patch(a, { status: 'published', published_at: a.published_at ?? new Date().toISOString() }, 'Now live in the app')}>
                       <Eye className="mr-1 h-4 w-4 text-slate-400" /> Publish
+                    </Button>
+                  )}
+                  {a.status !== 'published' && !a.body && a.source_url && (
+                    <Button size="sm" disabled={writing !== null} onClick={() => rescue(a)}
+                      title={a.reject_reason === 'robots' ? 'This site blocks automated reading, so this will probably fail' : undefined}
+                      className="bg-slate-900 text-white hover:bg-slate-800">
+                      {writing === a.id ? <Spinner className="mr-1.5" /> : <Sparkles className="mr-1.5 h-4 w-4" />}
+                      {writing === a.id ? 'Writing…' : 'Write & publish'}
                     </Button>
                   )}
                 </div>
