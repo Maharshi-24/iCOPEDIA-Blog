@@ -20,6 +20,10 @@ type TotalRow = {
   automation_id: AutomationId; sent: number; failed: number; unconfirmed: number;
   opened: number; clicked: number; unsubscribed: number; recipients: number;
 };
+export type WhatsAppRow = {
+  automation_id: AutomationId; sent: number; clicked: number; skipped: number;
+  not_on_whatsapp: number; opted_out: number; due_now: number;
+};
 type DailyRow = { day: string; automation_id: AutomationId; sent: number; opened: number };
 export type EmailAnalytics = {
   days: number;
@@ -27,7 +31,8 @@ export type EmailAnalytics = {
   daily: DailyRow[];
   due_now: Partial<Record<AutomationId, number>>;
   sent_today: number;
-  audience: { users: number; with_email: number; opted_out: number; community_verified: number };
+  audience: { users: number; with_email: number; opted_out: number; whatsapp_opted_out?: number; community_verified: number };
+  whatsapp?: WhatsAppRow[];
   verified_after_reminder: number;
   reminded_people: number;
 };
@@ -177,6 +182,7 @@ export function EmailAnalyticsBlock({ data }: { data: EmailAnalytics }) {
         <TotalsTable data={data} />
       </Panel>
       <FailedEmails days={data.days} />
+      {data.whatsapp && <WhatsAppStats rows={data.whatsapp} optedOut={a.whatsapp_opted_out ?? 0} />}
       <div className="grid gap-3 md:grid-cols-3">
         <StatTile label="People with an email" value={n(a.with_email)} sub={`of ${n(a.users)} users · ${n(a.opted_out)} unsubscribed`} />
         <StatTile label="Community verified" value={n(a.community_verified)} sub={`${pct(a.community_verified, a.users)} of all users`} />
@@ -193,8 +199,8 @@ export function EmailAnalyticsSection({ days }: { days: number }) {
   return (
     <section className="space-y-4 pt-4">
       <div>
-        <h2 className="text-lg font-semibold tracking-tight text-slate-900">Emails</h2>
-        <p className="text-sm text-slate-500">Automated emails from hello@icopedia.co: welcome and Community verification reminders.</p>
+        <h2 className="text-lg font-semibold tracking-tight text-slate-900">Emails &amp; WhatsApp</h2>
+        <p className="text-sm text-slate-500">Welcome and Community verification messages: automated emails from hello@icopedia.co, and WhatsApp messages sent from the admin queue.</p>
       </div>
       {error ? <Panel><Empty>Couldn't load email stats: {error}</Empty></Panel>
         : !data ? <Panel><Loading /></Panel>
@@ -243,7 +249,7 @@ export function FailedEmails({ days }: { days: number }) {
     (async () => {
       const { data, error } = await supabase.from('email_sends')
         .select('automation_id, to_email, status, error, created_at, user_profiles(full_name)')
-        .in('status', ['failed', 'unconfirmed']).gte('created_at', from)
+        .eq('channel', 'email').in('status', ['failed', 'unconfirmed']).gte('created_at', from)
         .order('created_at', { ascending: false }).limit(500);
       if (!live) return;
       if (error) { setError(error.message); return; }
@@ -262,7 +268,7 @@ export function FailedEmails({ days }: { days: number }) {
       const emails = [...new Set([...groups.values()].map((g) => g.to_email))];
       if (emails.length) {
         const { data: ok } = await supabase.from('email_sends')
-          .select('automation_id, to_email, created_at').eq('status', 'sent').in('to_email', emails);
+          .select('automation_id, to_email, created_at').eq('channel', 'email').eq('status', 'sent').in('to_email', emails);
         for (const s of (ok as { automation_id: string; to_email: string; created_at: string }[]) ?? []) {
           const g = groups.get(`${s.automation_id}|${s.to_email}`);
           if (g && s.created_at > g.last_at) g.sentLater = true;
@@ -319,6 +325,50 @@ export function FailedEmails({ days }: { days: number }) {
             </table>
           </div>
         )}
+    </Panel>
+  );
+}
+
+// ---------------------------------------------------------------- WhatsApp
+
+export const WA_GREEN = '#1a9e55';
+
+/** WhatsApp messages sent by admins from the queue (Automated emails -> WhatsApp). */
+export function WhatsAppStats({ rows, optedOut }: { rows: WhatsAppRow[]; optedOut: number }) {
+  const sum = (k: keyof WhatsAppRow) => rows.reduce((t, r) => t + Number(r[k] ?? 0), 0);
+  const sent = sum('sent');
+  return (
+    <Panel title="WhatsApp messages"
+      description="Sent by an admin from the WhatsApp queue. Clicks count taps on the link in the message.">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <StatTile label="Sent" value={n(sent)} swatch={WA_GREEN} sub={`${n(sum('skipped'))} skipped`} />
+        <StatTile label="Link tapped" value={pct(sum('clicked'), sent)} sub={`${n(sum('clicked'))} taps`} />
+        <StatTile label="Not on WhatsApp" value={n(sum('not_on_whatsapp'))} sub={`${n(optedOut)} opted out (all time)`} />
+        <StatTile label="In the queue now" value={n(sum('due_now'))} sub="Waiting for an admin" />
+      </div>
+      <div className="-mx-2 mt-4 overflow-x-auto">
+        <table className="w-full min-w-[520px] text-left text-sm text-slate-600">
+          <thead className="border-b border-slate-200">
+            <tr><Th>Message</Th><Th right>Sent</Th><Th right>Link tapped</Th><Th right>Skipped</Th><Th right>Not on WhatsApp</Th><Th right>Opted out</Th><Th right>Queue</Th></tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {AUTOMATIONS.map((a) => {
+              const r = rows.find((x) => x.automation_id === a.id);
+              return (
+                <tr key={a.id}>
+                  <Td strong><span className="mr-2 inline-block h-2 w-2 rounded-full align-middle" style={{ background: a.color }} />{a.short}</Td>
+                  <Td right>{n(r?.sent ?? 0)}</Td>
+                  <Td right>{n(r?.clicked ?? 0)} <span className="text-slate-400">({pct(r?.clicked ?? 0, r?.sent ?? 0)})</span></Td>
+                  <Td right>{n(r?.skipped ?? 0)}</Td>
+                  <Td right><span className={(r?.not_on_whatsapp ?? 0) > 0 ? 'font-semibold text-red-600' : ''}>{n(r?.not_on_whatsapp ?? 0)}</span></Td>
+                  <Td right>{n(r?.opted_out ?? 0)}</Td>
+                  <Td right>{n(r?.due_now ?? 0)}</Td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     </Panel>
   );
 }

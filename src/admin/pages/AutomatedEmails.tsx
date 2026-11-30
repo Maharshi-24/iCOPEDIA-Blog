@@ -14,13 +14,14 @@ import { personalise, renderEmail, type EmailContent } from '../../../api/_lib/e
 import {
   AUTOMATIONS, automationLabel, EmailAnalyticsBlock, emailAutomationCall, useEmailAnalytics, type AutomationId,
 } from './emailShared';
+import { WhatsAppTab, type WaAutomation } from './WhatsAppQueue';
 
 // Welcome + Community verification reminder, sent from hello@icopedia.co.
 // Who is due is decided by the database (email_candidates() in backend
 // migration 20261130120000_email_automations.sql); pg_cron checks every
 // 10 minutes. Content and rules here are the only knobs.
 
-type Automation = EmailContent & {
+type Automation = EmailContent & Omit<WaAutomation, 'id' | 'active_since'> & {
   id: AutomationId;
   enabled: boolean;
   delay_hours: number;
@@ -41,11 +42,12 @@ type Settings = {
   updated_at: string;
 };
 
-type Tab = AutomationId | 'rules' | 'log' | 'stats';
+type Tab = AutomationId | 'whatsapp' | 'rules' | 'log' | 'stats';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'stats', label: 'Overview' },
   { id: 'welcome', label: 'Welcome email' },
   { id: 'community_verify', label: 'Verification reminder' },
+  { id: 'whatsapp', label: 'WhatsApp' },
   { id: 'rules', label: 'Sending rules' },
   { id: 'log', label: 'Send log' },
 ];
@@ -76,7 +78,7 @@ export default function AutomatedEmails() {
   return (
     <>
       <PageHeader
-        title="Automated emails"
+        title="Automated messages"
         description={<>Sent automatically from <span className="font-medium text-slate-700">hello@icopedia.co</span>. The server checks every 10 minutes who is due, following the sending rules, so nobody gets spammed.</>}
         actions={
           <Confirm
@@ -111,6 +113,7 @@ export default function AutomatedEmails() {
                 tab === t.id ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100')}>
               {t.label}
               {auto && <span className={cn('h-1.5 w-1.5 rounded-full', auto.enabled ? 'bg-emerald-400' : 'bg-slate-300')} />}
+              {t.id === 'whatsapp' && autos && <span className={cn('h-1.5 w-1.5 rounded-full', autos.some((a) => a.wa_enabled) ? 'bg-emerald-400' : 'bg-slate-300')} />}
             </button>
           );
         })}
@@ -119,6 +122,7 @@ export default function AutomatedEmails() {
       {error ? <Panel><Empty>Couldn't load automated emails: {error}</Empty></Panel>
         : !autos || !settings ? <Panel><Loading /></Panel>
         : tab === 'stats' ? <Overview autos={autos} stats={stats} onOpen={setTab} />
+        : tab === 'whatsapp' ? <WhatsAppTab autos={autos} onSaved={load} />
         : tab === 'rules' ? <Rules settings={settings} onSaved={load} />
         : tab === 'log' ? <SendLog />
         : <Editor key={tab} row={autos.find((a) => a.id === tab)!} settings={settings} onSaved={load} />}
@@ -512,7 +516,8 @@ function Rules({ settings, onSaved }: { settings: Settings; onSaved: () => void 
 // ---------------------------------------------------------------- log
 
 type LogRow = {
-  id: string; automation_id: string; to_email: string; subject: string | null; status: 'sending' | 'sent' | 'failed' | 'unconfirmed';
+  id: string; automation_id: string; channel: 'email' | 'whatsapp'; to_email: string | null; to_phone: string | null;
+  subject: string | null; status: 'sending' | 'sent' | 'failed' | 'unconfirmed' | 'skipped';
   error: string | null; created_at: string; sent_at: string | null; opened_at: string | null; clicked_at: string | null;
   unsubscribed_at: string | null; user_profiles: { full_name: string | null } | null;
 };
@@ -521,15 +526,16 @@ const PAGE = 50;
 
 function SendLog() {
   const [rows, setRows] = useState<LogRow[] | null>(null);
-  const [filter, setFilter] = useState<'all' | AutomationId | 'failed'>('all');
+  const [filter, setFilter] = useState<'all' | AutomationId | 'whatsapp' | 'failed'>('all');
   const [limit, setLimit] = useState(PAGE);
   const [more, setMore] = useState(false);
 
   useEffect(() => {
     let q = supabase.from('email_sends')
-      .select('id, automation_id, to_email, subject, status, error, created_at, sent_at, opened_at, clicked_at, unsubscribed_at, user_profiles(full_name)')
+      .select('id, automation_id, channel, to_email, to_phone, subject, status, error, created_at, sent_at, opened_at, clicked_at, unsubscribed_at, user_profiles(full_name)')
       .order('created_at', { ascending: false }).limit(limit + 1);
     if (filter === 'failed') q = q.in('status', ['failed', 'unconfirmed']);
+    else if (filter === 'whatsapp') q = q.eq('channel', 'whatsapp');
     else if (filter !== 'all') q = q.eq('automation_id', filter);
     q.then(({ data, error }) => {
       if (error) { toast.error(error.message); setRows([]); return; }
@@ -543,7 +549,7 @@ function SendLog() {
     <Panel title="Send log" description="Every automated email, newest first."
       actions={
         <div className="flex flex-wrap gap-1 rounded-lg border border-slate-200 p-0.5">
-          {([['all', 'All'], ...AUTOMATIONS.map((a) => [a.id, a.short]), ['failed', 'Problems']] as [typeof filter, string][]).map(([k, l]) => (
+          {([['all', 'All'], ...AUTOMATIONS.map((a) => [a.id, a.short]), ['whatsapp', 'WhatsApp'], ['failed', 'Problems']] as [typeof filter, string][]).map(([k, l]) => (
             <button key={k} onClick={() => { setFilter(k); setLimit(PAGE); setRows(null); }}
               className={cn('rounded-md px-2.5 py-1 text-xs font-medium', filter === k ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100')}>{l}</button>
           ))}
@@ -566,18 +572,25 @@ function SendLog() {
                     <td className="whitespace-nowrap px-3 py-2.5 text-xs" title={fmtDate(r.created_at)}>{timeAgo(r.created_at)}</td>
                     <td className="px-3 py-2.5">
                       <div className="font-medium text-slate-900">{r.user_profiles?.full_name || '—'}</div>
-                      <div className="text-xs text-slate-500">{r.to_email}</div>
+                      <div className="text-xs text-slate-500">{r.channel === 'whatsapp' ? `+${r.to_phone}` : r.to_email}</div>
                     </td>
                     <td className="px-3 py-2.5">
-                      <div className="text-slate-900">{automationLabel(r.automation_id)}</div>
+                      <div className="flex items-center gap-1.5 text-slate-900">
+                        {automationLabel(r.automation_id)}
+                        <span className={cn('rounded px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide',
+                          r.channel === 'whatsapp' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600')}>
+                          {r.channel === 'whatsapp' ? 'WhatsApp' : 'Email'}
+                        </span>
+                      </div>
                       <div className="max-w-[260px] truncate text-xs text-slate-500" title={r.subject ?? ''}>{r.subject}</div>
                     </td>
                     <td className="px-3 py-2.5">
                       {r.status === 'sent' ? <Pill tone="green">Sent</Pill>
                         : r.status === 'sending' ? <Pill tone="blue">Sending</Pill>
                         : r.status === 'unconfirmed' ? <Pill tone="amber">Unconfirmed</Pill>
+                        : r.status === 'skipped' ? <Pill>{r.error === 'Opted out' ? 'Opted out' : 'Skipped'}</Pill>
                         : <Pill tone="red">Failed</Pill>}
-                      {r.error && <div className="mt-1 max-w-[240px] text-xs text-red-600">{r.error}</div>}
+                      {r.error && r.status !== 'skipped' && <div className="mt-1 max-w-[240px] text-xs text-red-600">{r.error}</div>}
                     </td>
                     <td className="px-3 py-2.5 text-xs">
                       <div className="flex flex-wrap gap-1">

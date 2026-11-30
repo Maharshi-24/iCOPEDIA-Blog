@@ -24,7 +24,8 @@
   ],
   "rewrites": [
     { "source": "/admin", "destination": "/app-shell" },
-    { "source": "/admin/:path*", "destination": "/app-shell" }
+    { "source": "/admin/:path*", "destination": "/app-shell" },
+    { "source": "/go/:id", "destination": "/api/email-track?c=:id" }
   ],
   "headers": [
     {

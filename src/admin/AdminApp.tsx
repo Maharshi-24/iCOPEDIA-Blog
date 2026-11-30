@@ -43,7 +43,7 @@ const NAV = [
   { to: 'login-access', label: 'Login activity', icon: UserCheck, element: <LoginAccess /> },
   { to: 'notifications', label: 'Notifications', icon: Bell, element: <Notifications /> },
   { to: 'email', label: 'Email', icon: Mail, element: <EmailPage /> },
-  { to: 'automated-emails', label: 'Automated emails', icon: MailCheck, element: <AutomatedEmails /> },
+  { to: 'automated-emails', label: 'Automated messages', icon: MailCheck, element: <AutomatedEmails /> },
   { to: 'contact', label: 'Contact messages', icon: Inbox, element: <ContactMessages /> },
   { to: 'versions', label: 'App versions', icon: Smartphone, element: <Versions /> },
   { to: 'users', label: 'Users & roles', icon: Users, element: <UsersPage /> },
