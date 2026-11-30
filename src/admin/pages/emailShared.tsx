@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { supabase } from '@/lib/supabase';
 import { cn } from '@/lib/utils';
-import { Empty, Loading, Panel } from '../shared';
+import { Empty, fmtDate, Loading, Panel, Pill, timeAgo } from '../shared';
 
 // Automated emails (backend migration 20261130120000_email_automations.sql,
 // sender api/email-automation.ts). Shared by /admin/automated-emails and the
@@ -151,7 +151,11 @@ function TotalsTable({ data }: { data: EmailAnalytics }) {
                 <Td right>{n(r?.opened ?? 0)} <span className="text-slate-400">({pct(r?.opened ?? 0, sent)})</span></Td>
                 <Td right>{n(r?.clicked ?? 0)} <span className="text-slate-400">({pct(r?.clicked ?? 0, sent)})</span></Td>
                 <Td right>{n(r?.unsubscribed ?? 0)}</Td>
-                <Td right>{n((r?.failed ?? 0) + (r?.unconfirmed ?? 0))}</Td>
+                <Td right>
+                  <span className={(r?.failed ?? 0) + (r?.unconfirmed ?? 0) > 0 ? 'font-semibold text-red-600' : ''}>
+                    {n((r?.failed ?? 0) + (r?.unconfirmed ?? 0))}
+                  </span>
+                </Td>
                 <Td right>{n(data.due_now[a.id] ?? 0)}</Td>
               </tr>
             );
@@ -172,6 +176,7 @@ export function EmailAnalyticsBlock({ data }: { data: EmailAnalytics }) {
         <DailyChart rows={data.daily} days={data.days} />
         <TotalsTable data={data} />
       </Panel>
+      <FailedEmails days={data.days} />
       <div className="grid gap-3 md:grid-cols-3">
         <StatTile label="People with an email" value={n(a.with_email)} sub={`of ${n(a.users)} users · ${n(a.opted_out)} unsubscribed`} />
         <StatTile label="Community verified" value={n(a.community_verified)} sub={`${pct(a.community_verified, a.users)} of all users`} />
@@ -195,5 +200,125 @@ export function EmailAnalyticsSection({ days }: { days: number }) {
         : !data ? <Panel><Loading /></Panel>
         : <EmailAnalyticsBlock data={data} />}
     </section>
+  );
+}
+
+// ---------------------------------------------------------------- failures
+
+type FailedRow = {
+  automation_id: string; to_email: string; status: 'failed' | 'unconfirmed'; error: string | null; created_at: string;
+  user_profiles: { full_name: string | null } | null;
+};
+
+type FailedGroup = {
+  key: string; automation_id: string; to_email: string; name: string | null;
+  attempts: number; last_at: string; error: string | null; status: FailedRow['status']; sentLater: boolean;
+};
+
+/** Mail server replies turned into something an admin can act on. */
+export function failureReason(error: string | null, status: FailedRow['status']) {
+  const e = error ?? '';
+  if (status === 'unconfirmed') return { text: 'Delivery not confirmed (may have arrived)', fix: 'Nothing to do; it is not re-sent.' };
+  if (/550|recipients were rejected|does not exist|no such user|user unknown|mailbox unavailable/i.test(e)) {
+    return { text: 'Email address does not exist', fix: 'Fix the email in the user\'s profile.' };
+  }
+  if (/ran out of time/i.test(e)) return { text: 'Not sent yet (run ran out of time)', fix: 'Retried automatically.' };
+  if (/login|auth|535/i.test(e)) return { text: 'hello@ mailbox login rejected', fix: 'Check MAIL_PASS_HELLO in Vercel.' };
+  if (/quota|full|452|552/i.test(e)) return { text: 'Their mailbox is full', fix: 'Retried automatically.' };
+  if (/timeout|ETIMEDOUT|ECONN|connection/i.test(e)) return { text: 'Could not reach the mail server', fix: 'Retried automatically.' };
+  return { text: e.split('\n')[0].slice(0, 140) || 'Unknown error', fix: '' };
+}
+
+const MAX_TRIES = 3; // matches email_candidates(): no retry after 3 failures
+
+/** Which emails failed in the period, one row per person and email. */
+export function FailedEmails({ days }: { days: number }) {
+  const [rows, setRows] = useState<FailedGroup[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    setRows(null);
+    const from = new Date(Date.now() - days * 86400_000).toISOString();
+    (async () => {
+      const { data, error } = await supabase.from('email_sends')
+        .select('automation_id, to_email, status, error, created_at, user_profiles(full_name)')
+        .in('status', ['failed', 'unconfirmed']).gte('created_at', from)
+        .order('created_at', { ascending: false }).limit(500);
+      if (!live) return;
+      if (error) { setError(error.message); return; }
+      const list = (data as unknown as FailedRow[]) ?? [];
+      const groups = new Map<string, FailedGroup>();
+      for (const r of list) {
+        const key = `${r.automation_id}|${r.to_email}`;
+        const g = groups.get(key);
+        if (g) { g.attempts += 1; continue; }
+        groups.set(key, {
+          key, automation_id: r.automation_id, to_email: r.to_email, name: r.user_profiles?.full_name ?? null,
+          attempts: 1, last_at: r.created_at, error: r.error, status: r.status, sentLater: false,
+        });
+      }
+      // Did a later attempt get through?
+      const emails = [...new Set([...groups.values()].map((g) => g.to_email))];
+      if (emails.length) {
+        const { data: ok } = await supabase.from('email_sends')
+          .select('automation_id, to_email, created_at').eq('status', 'sent').in('to_email', emails);
+        for (const s of (ok as { automation_id: string; to_email: string; created_at: string }[]) ?? []) {
+          const g = groups.get(`${s.automation_id}|${s.to_email}`);
+          if (g && s.created_at > g.last_at) g.sentLater = true;
+        }
+      }
+      if (live) setRows([...groups.values()]);
+    })();
+    return () => { live = false; };
+  }, [days]);
+
+  const open = rows?.filter((r) => !r.sentLater).length ?? 0;
+  return (
+    <Panel
+      title="Failed emails"
+      description="Who didn't get an email in this period, and why. One row per person and email."
+      actions={rows && (open > 0 ? <Pill tone="red">{open} not delivered</Pill> : <Pill tone="green">All delivered</Pill>)}
+    >
+      {error ? <Empty>Couldn't load failures: {error}</Empty>
+        : !rows ? <Loading />
+        : rows.length === 0 ? <Empty>No failed emails in this period.</Empty>
+        : (
+          <div className="-mx-2 overflow-x-auto">
+            <table className="w-full min-w-[720px] text-left text-sm text-slate-600">
+              <thead className="border-b border-slate-200">
+                <tr><Th>Person</Th><Th>Email</Th><Th>Reason</Th><Th>Tries</Th><Th>Now</Th></tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {rows.map((g) => {
+                  const why = failureReason(g.error, g.status);
+                  const state = g.sentLater ? <Pill tone="green">Sent later</Pill>
+                    : g.status === 'unconfirmed' ? <Pill tone="amber">Not re-sent</Pill>
+                    : g.attempts >= MAX_TRIES ? <Pill tone="red">Gave up</Pill>
+                    : <Pill tone="blue">Will retry</Pill>;
+                  return (
+                    <tr key={g.key} className="align-top">
+                      <td className="px-3 py-2.5">
+                        <div className="font-medium text-slate-900">{g.name || '—'}</div>
+                        <div className="text-xs text-slate-500">{g.to_email}</div>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="text-slate-900">{automationLabel(g.automation_id)}</div>
+                        <div className="text-xs text-slate-500" title={fmtDate(g.last_at)}>{timeAgo(g.last_at)}</div>
+                      </td>
+                      <td className="max-w-[320px] px-3 py-2.5">
+                        <div className="font-medium text-red-700" title={g.error ?? ''}>{why.text}</div>
+                        {why.fix && <div className="text-xs text-slate-500">{why.fix}</div>}
+                      </td>
+                      <td className="px-3 py-2.5 tabular-nums">{g.attempts}</td>
+                      <td className="px-3 py-2.5">{state}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+    </Panel>
   );
 }
