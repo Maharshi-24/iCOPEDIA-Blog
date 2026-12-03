@@ -11,11 +11,12 @@ import { useAdminAuth } from '../auth';
 import { attempt, Confirm, Empty, fmtDate, Loading, Panel, Pill, Spinner, timeAgo } from '../shared';
 import { personalise } from '../../../api/_lib/email-template';
 import { AUTOMATIONS, automationLabel, WA_GREEN, type AutomationId } from './emailShared';
+import { WhatsAppBotPanel } from './WhatsAppBot';
 
 // WhatsApp send queue (backend migration 20261130140000_whatsapp_queue.sql).
-// Nothing is sent by a bot: the admin taps Send, WhatsApp opens with the
-// message typed in (wa.me link), and the admin presses send there. That keeps
-// it free and inside WhatsApp's rules. Each tap is logged in email_sends
+// Sent either by hand (the admin taps Send, WhatsApp opens with the message
+// typed in via a wa.me link, and the admin presses send there) or by the
+// WhatsApp bot (WhatsAppBot.tsx) when its auto-send is on. Each tap is logged in email_sends
 // (channel 'whatsapp'); the {{link}} in the message counts taps on it.
 
 export type WaAutomation = {
@@ -100,9 +101,10 @@ export function WhatsAppTab({ autos, onSaved }: { autos: WaAutomation[]; onSaved
 
   return (
     <div className="space-y-6">
+      <WhatsAppBotPanel anyMessageOn={anyOn} />
       <Panel
         title="WhatsApp queue"
-        description="People due a WhatsApp message now. Tap Send: WhatsApp opens with the message ready, then press send in WhatsApp. Free, and sent by you, so there's no risk to the number."
+        description="People due a WhatsApp message now. With the bot's auto-send on, it works through this list by itself. You can still send one yourself: tap Send, WhatsApp opens with the message ready, then press send in WhatsApp."
         actions={queue && queue.due.length > 0 ? <Pill tone="green">{queue.due.length} to send</Pill> : undefined}
       >
         {error ? <Empty>Couldn't load the queue: {error}</Empty>
@@ -234,7 +236,7 @@ function WaEditor({ row, onSaved }: { row: WaAutomation; onSaved: () => void }) 
             className={row.wa_enabled ? '' : 'text-white hover:opacity-90'} style={row.wa_enabled ? undefined : { background: WA_GREEN }}>
             {row.wa_enabled ? 'Turn off' : 'Turn on'}</Button>}
           title={row.wa_enabled ? 'Stop queueing this message?' : 'Start the WhatsApp queue for this message?'}
-          description={row.wa_enabled ? 'People stop appearing in the queue for it.' : 'People who are due will appear in the WhatsApp queue. Nothing is sent until an admin taps Send.'}
+          description={row.wa_enabled ? 'People stop appearing in the queue for it, and the bot stops sending it.' : "People who are due will appear in the WhatsApp queue. If the WhatsApp bot's auto-send is on, it starts sending them; otherwise nothing goes until an admin taps Send."}
           confirmLabel={row.wa_enabled ? 'Turn off' : 'Turn on'}
           onConfirm={() => save({ ...row, wa_enabled: !row.wa_enabled }, row.wa_enabled ? 'WhatsApp turned off' : 'WhatsApp turned on')}
         />
