@@ -8,6 +8,7 @@ import { isAdmin, SUPABASE_ANON_KEY, SUPABASE_URL } from './_lib/supabase.js';
 //
 // GET  ?view=status                       -> connection, settings, last run/error
 // GET  ?view=qr                           -> { linked, number } or { png } to scan
+// GET  ?view=media&id=<message id>        -> the photo / video / voice note / document (bytes)
 // POST { action: 'run' }                  -> check the queue now (lifts a pause)
 // POST { action: 'send', phone, text }    -> send one message from the chat
 //                                            (saved in whatsapp_messages with the admin as sender)
@@ -35,6 +36,33 @@ async function adminId(req: VercelRequest): Promise<string> {
   }
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A message's file, fetched from WhatsApp by the bot. Up to ~4 MB (Vercel's response cap). */
+async function media(req: VercelRequest, res: VercelResponse) {
+  const id = String(req.query.id ?? '');
+  if (!UUID_RE.test(id)) return res.status(400).json({ message: 'id is required' });
+  try {
+    const r = await fetch(`${BOT_URL}/media?id=${id}`, {
+      headers: { Authorization: `Bearer ${BOT_TOKEN}` },
+      signal: AbortSignal.timeout(45_000),
+    });
+    if (!r.ok) {
+      const text = (await r.text()).trim();
+      return res.status(r.status === 401 ? 502 : r.status).json({ message: text || `Bot answered ${r.status}` });
+    }
+    const buf = Buffer.from(await r.arrayBuffer());
+    res.setHeader('Content-Type', r.headers.get('content-type') || 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    const name = r.headers.get('x-file-name');
+    if (name) res.setHeader('X-File-Name', name);
+    return res.status(200).send(buf);
+  } catch {
+    return res.status(502).json({ message: 'Could not reach the bot. It may be restarting or down.' });
+  }
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method !== 'GET' && req.method !== 'POST') {
@@ -43,6 +71,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
   if (!(await isAdmin(req))) return res.status(403).json({ message: 'Admins only' });
   if (!BOT_URL || !BOT_TOKEN) return res.status(503).json({ message: 'WhatsApp bot is not configured (WHATSAPP_BOT_URL / WHATSAPP_BOT_TOKEN)' });
+
+  if (req.method === 'GET' && req.query.view === 'media') return media(req, res);
 
   let path: string | undefined;
   let body: string | undefined;

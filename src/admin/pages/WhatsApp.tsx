@@ -31,6 +31,7 @@ type Chat = {
 type Msg = {
   id: string; direction: 'in' | 'out'; source: Source; kind: Kind; body: string; status: Status | 'pending';
   created_at: string; sent_by: string | null; email_sends: { automation_id: string; clicked_at: string | null } | null;
+  media_mime?: string | null; media_name?: string | null; media_size?: number | null; media_thumb?: string | null;
 };
 
 // WhatsApp Web's light theme.
@@ -409,7 +410,7 @@ function Conversation({ chat, bot, onBack, onChanged }: { chat: Chat; bot: Bot; 
 
   const load = useCallback(async () => {
     const { data, error } = await supabase.from('whatsapp_messages')
-      .select('id, direction, source, kind, body, status, created_at, sent_by, email_sends(automation_id, clicked_at)')
+      .select('id, direction, source, kind, body, status, created_at, sent_by, media_mime, media_name, media_size, media_thumb, email_sends(automation_id, clicked_at)')
       .eq('chat', chat.chat).order('created_at', { ascending: false }).limit(300);
     if (error) { toast.error(error.message); return; }
     setMsgs(((data as unknown as Msg[]) ?? []).reverse());
@@ -589,11 +590,13 @@ function Bubble({ m, grouped, by }: { m: Msg; grouped: boolean; by?: string }) {
             {m.email_sends?.clicked_at && <span className="ml-1 rounded bg-white/70 px-1 font-normal" style={{ color: C.muted }}>link opened</span>}
           </div>
         )}
-        {kind && (
-          <div className="flex items-center gap-1.5 italic" style={{ color: C.muted }}>
-            <kind.icon className="h-4 w-4" /> {kind.label}
-          </div>
-        )}
+        {kind && (m.media_size != null && !m.id.startsWith('tmp-') && ['image', 'video', 'audio', 'document', 'sticker'].includes(m.kind)
+          ? <MediaView m={m} />
+          : (
+            <div className="flex items-center gap-1.5 italic" style={{ color: C.muted }}>
+              <kind.icon className="h-4 w-4" /> {kind.label}
+            </div>
+          ))}
         {m.body && (
           <span className="whitespace-pre-wrap break-words" dangerouslySetInnerHTML={{ __html: waFormat(m.body) }} />
         )}
@@ -602,6 +605,128 @@ function Bubble({ m, grouped, by }: { m: Msg; grouped: boolean; by?: string }) {
           {out && <Ticks status={m.status} />}
         </span>
       </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- files
+
+/** Files already fetched this session, by message id (blob: URLs). */
+const mediaCache = new Map<string, string>();
+
+async function loadMedia(id: string): Promise<string> {
+  const hit = mediaCache.get(id);
+  if (hit) return hit;
+  const { data } = await supabase.auth.getSession();
+  const res = await fetch(`/api/whatsapp-bot?view=media&id=${id}`, {
+    headers: { Authorization: `Bearer ${data.session?.access_token ?? ''}` },
+  });
+  if (!res.ok) {
+    const json = await res.json().catch(() => ({}));
+    throw new Error(json.message || `Couldn't open the file (${res.status})`);
+  }
+  const url = URL.createObjectURL(await res.blob());
+  mediaCache.set(id, url);
+  return url;
+}
+
+const fileSize = (n?: number | null) => (!n ? '' : n < 1024 ? `${n} B` : n < 1 << 20 ? `${Math.round(n / 1024)} KB` : `${(n / (1 << 20)).toFixed(1)} MB`);
+const TOO_BIG = 4 << 20;
+
+/** A message's photo / video / voice note / document / sticker, fetched from WhatsApp when opened. */
+function MediaView({ m }: { m: Msg }) {
+  const [url, setUrl] = useState<string | null>(() => mediaCache.get(m.id) ?? null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const tooBig = (m.media_size ?? 0) > TOO_BIG;
+
+  const open = useCallback(async () => {
+    if (busy || url) return url;
+    setBusy(true);
+    setError(null);
+    try {
+      const u = await loadMedia(m.id);
+      setUrl(u);
+      return u;
+    } catch (e) {
+      setError((e as Error).message);
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, url, m.id]);
+
+  // Stickers are small: show them straight away.
+  useEffect(() => { if (m.kind === 'sticker' && !url && !error) open(); }, [m.kind, url, error, open]);
+
+  const note = error ? <div className="mt-1 text-xs" style={{ color: '#ea0038' }}>{error}</div>
+    : tooBig ? <div className="mt-1 text-xs" style={{ color: C.muted }}>{fileSize(m.media_size)}: too big to open here, see it on the phone</div>
+    : null;
+
+  if (m.kind === 'image' || m.kind === 'sticker' || m.kind === 'video') {
+    const isVideo = m.kind === 'video';
+    if (url) {
+      return isVideo
+        ? <video src={url} controls autoPlay className="mb-1 max-h-[340px] w-full max-w-[330px] rounded-md bg-black" />
+        : (
+          <a href={url} target="_blank" rel="noreferrer">
+            <img src={url} alt={m.kind === 'sticker' ? 'Sticker' : 'Photo'}
+              className={cn('mb-1 rounded-md', m.kind === 'sticker' ? 'h-32 w-32 object-contain' : 'max-h-[340px] w-full max-w-[330px] object-cover')} />
+          </a>
+        );
+    }
+    return (
+      <div className="mb-1">
+        <button type="button" disabled={busy || tooBig} onClick={open}
+          className="relative flex h-[200px] w-[260px] max-w-full items-center justify-center overflow-hidden rounded-md bg-[#dfe5e7]">
+          {m.media_thumb && <img src={m.media_thumb} alt="" className="absolute inset-0 h-full w-full scale-105 object-cover blur-[2px]" />}
+          <span className="relative flex items-center gap-1.5 rounded-full bg-black/45 px-3 py-1.5 text-xs font-medium text-white">
+            {busy ? <Spinner className="h-3.5 w-3.5" /> : isVideo ? <Video className="h-3.5 w-3.5" /> : <ImageIcon className="h-3.5 w-3.5" />}
+            {busy ? 'Opening…' : `${isVideo ? 'Play video' : m.kind === 'sticker' ? 'Sticker' : 'View photo'}${m.media_size ? ` · ${fileSize(m.media_size)}` : ''}`}
+          </span>
+        </button>
+        {note}
+      </div>
+    );
+  }
+
+  if (m.kind === 'audio') {
+    return (
+      <div className="mb-1 min-w-[240px]">
+        {url ? <audio src={url} controls autoPlay className="h-10 w-full" /> : (
+          <button type="button" disabled={busy || tooBig} onClick={open}
+            className="flex w-full items-center gap-2 rounded-md bg-black/5 px-3 py-2 text-left text-sm" style={{ color: C.ink }}>
+            {busy ? <Spinner /> : <Mic className="h-4 w-4" style={{ color: C.green }} />}
+            <span className="flex-1">{busy ? 'Loading…' : 'Play voice message'}</span>
+            <span className="text-xs" style={{ color: C.muted }}>{fileSize(m.media_size)}</span>
+          </button>
+        )}
+        {note}
+      </div>
+    );
+  }
+
+  // Document
+  async function download() {
+    const u = url ?? (await open());
+    if (!u) return;
+    const a = document.createElement('a');
+    a.href = u;
+    a.download = m.media_name || 'document';
+    a.click();
+  }
+  return (
+    <div className="mb-1 min-w-[240px]">
+      <button type="button" disabled={busy || tooBig} onClick={download}
+        className="flex w-full items-center gap-3 rounded-md bg-black/5 px-3 py-2.5 text-left">
+        <FileText className="h-8 w-8 shrink-0" style={{ color: '#5e47de' }} />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm" style={{ color: C.ink }}>{m.media_name || 'Document'}</span>
+          <span className="block text-xs" style={{ color: C.muted }}>{[fileSize(m.media_size), m.media_mime?.split('/').pop()?.toUpperCase()].filter(Boolean).join(' · ')}</span>
+        </span>
+        {busy ? <Spinner /> : <span className="text-xs font-medium" style={{ color: C.chipOnText }}>Download</span>}
+      </button>
+      {note}
     </div>
   );
 }
