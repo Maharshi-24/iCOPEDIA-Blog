@@ -17,7 +17,8 @@ import { BotSummary } from './WhatsAppBot';
 // Sent either by hand (the admin taps Send, WhatsApp opens with the message
 // typed in via a wa.me link, and the admin presses send there) or by the
 // WhatsApp bot (WhatsAppBot.tsx) when its auto-send is on. Each tap is logged in email_sends
-// (channel 'whatsapp'); the {{link}} in the message counts taps on it.
+// (channel 'whatsapp'); the {{link}}, {{channel_link}} and {{community_link}}
+// in the message count taps on them.
 
 export type WaAutomation = {
   id: AutomationId;
@@ -45,12 +46,41 @@ const LINK_BASE = 'https://icopedia.co/go/';
 const prettyPhone = (digits: string) =>
   digits.length === 12 && digits.startsWith('91') ? `+91 ${digits.slice(2, 7)} ${digits.slice(7)}` : `+${digits}`;
 
-export function buildWaMessage(body: string, who: { full_name?: string | null; company_name?: string | null }, link: string) {
-  return personalise(body, who)
+/** Tracked links for {{channel_link}} / {{community_link}}; '' when that link isn't set up. */
+export type WaLinks = { channel: string; community: string };
+const NO_LINKS: WaLinks = { channel: '', community: '' };
+
+/**
+ * The message as sent. Same rules as the bot (buildMessage in whatsapp-icopedia):
+ * a paragraph whose channel/community link isn't set up is left out.
+ */
+export function buildWaMessage(body: string, who: { full_name?: string | null; company_name?: string | null }, link: string, links: WaLinks = NO_LINKS) {
+  const kept = body.replace(/\r\n/g, '\n').split(/\n[ \t]*\n/)
+    .filter((p) => !((!links.channel && /\{\{\s*channel_link\s*\}\}/i.test(p)) || (!links.community && /\{\{\s*community_link\s*\}\}/i.test(p))))
+    .join('\n\n');
+  return personalise(kept, who)
     .replace(/\{\{\s*link\s*\}\}/gi, link)
+    .replace(/\{\{\s*channel_link\s*\}\}/gi, links.channel)
+    .replace(/\{\{\s*community_link\s*\}\}/gi, links.community)
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
+
+/** The channel / Community URLs set on this tab (email_settings.wa_channel_url / wa_community_url). */
+function useWaLinkUrls() {
+  const [urls, setUrls] = useState<{ wa_channel_url: string; wa_community_url: string } | null>(null);
+  const load = useCallback(async () => {
+    const { data } = await supabase.from('email_settings').select('wa_channel_url, wa_community_url').maybeSingle();
+    if (data) setUrls(data as { wa_channel_url: string; wa_community_url: string });
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  return { urls, reload: load };
+}
+
+const trackedLinks = (urls: { wa_channel_url: string; wa_community_url: string } | null, id: string): WaLinks => ({
+  channel: urls?.wa_channel_url ? `${LINK_BASE}${id}/channel` : '',
+  community: urls?.wa_community_url ? `${LINK_BASE}${id}/community` : '',
+});
 
 export function WhatsAppTab({ autos, onSaved }: { autos: WaAutomation[]; onSaved: () => void }) {
   const [queue, setQueue] = useState<{ due: Due[]; recent: Recent[] } | null>(null);
@@ -65,6 +95,7 @@ export function WhatsAppTab({ autos, onSaved }: { autos: WaAutomation[]; onSaved
   useEffect(() => { load(); }, [load]);
 
   const anyOn = autos.some((a) => a.wa_enabled);
+  const { urls, reload: reloadUrls } = useWaLinkUrls();
 
   async function act(item: Due, action: Action) {
     const key = `${item.automation_id}|${item.user_id}`;
@@ -83,7 +114,7 @@ export function WhatsAppTab({ autos, onSaved }: { autos: WaAutomation[]; onSaved
     }
     if (action === 'sent') {
       const auto = autos.find((a) => a.id === item.automation_id);
-      const text = buildWaMessage(auto?.wa_body ?? '', item, `${LINK_BASE}${data as string}`);
+      const text = buildWaMessage(auto?.wa_body ?? '', item, `${LINK_BASE}${data as string}`, trackedLinks(urls, data as string));
       const url = `https://wa.me/${item.phone}?text=${encodeURIComponent(text)}`;
       if (win) win.location.href = url;
       else window.location.href = url;
@@ -102,6 +133,7 @@ export function WhatsAppTab({ autos, onSaved }: { autos: WaAutomation[]; onSaved
   return (
     <div className="space-y-6">
       <BotSummary />
+      <LinksPanel urls={urls} onSaved={reloadUrls} />
       <Panel
         title="WhatsApp queue"
         description="People due a WhatsApp message now. With the bot's auto-send on, it works through this list by itself. You can still send one yourself: tap Send, WhatsApp opens with the message ready, then press send in WhatsApp."
@@ -179,16 +211,68 @@ export function WhatsAppTab({ autos, onSaved }: { autos: WaAutomation[]; onSaved
       <div className="grid gap-6 xl:grid-cols-2">
         {AUTOMATIONS.map((meta) => {
           const a = autos.find((x) => x.id === meta.id);
-          return a ? <WaEditor key={a.id} row={a} onSaved={() => { onSaved(); load(); }} /> : null;
+          return a ? <WaEditor key={a.id} row={a} links={trackedLinks(urls, '…')} onSaved={() => { onSaved(); load(); }} /> : null;
         })}
       </div>
     </div>
   );
 }
 
+// ---------------------------------------------------------------- channel & community links
+
+const CHANNEL_RE = /^https:\/\/(www\.)?whatsapp\.com\/channel\/[A-Za-z0-9]{10,64}$/;
+const COMMUNITY_RE = /^https:\/\/chat\.whatsapp\.com\/[A-Za-z0-9]{10,64}$/;
+
+function LinksPanel({ urls, onSaved }: { urls: { wa_channel_url: string; wa_community_url: string } | null; onSaved: () => void }) {
+  const [channel, setChannel] = useState('');
+  const [community, setCommunity] = useState('');
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    setChannel(urls?.wa_channel_url ?? '');
+    setCommunity(urls?.wa_community_url ?? '');
+  }, [urls]);
+  if (!urls) return null;
+  const c = channel.trim();
+  const m = community.trim();
+  const problem = c && !CHANNEL_RE.test(c) ? 'Channel link should look like https://whatsapp.com/channel/…'
+    : m && !COMMUNITY_RE.test(m) ? 'Community link should look like https://chat.whatsapp.com/…' : null;
+  const dirty = c !== urls.wa_channel_url || m !== urls.wa_community_url;
+
+  async function save() {
+    setSaving(true);
+    const ok = await attempt(() => supabase.from('email_settings').update({ wa_channel_url: c, wa_community_url: m }).eq('id', true), 'Links saved');
+    setSaving(false);
+    if (ok) onSaved();
+  }
+
+  return (
+    <Panel title="Channel and Community links"
+      description={<>Put <code className="rounded bg-slate-100 px-1">{'{{channel_link}}'}</code> or <code className="rounded bg-slate-100 px-1">{'{{community_link}}'}</code> in a message and it becomes a tracked link to these. WhatsApp doesn't say who follows a channel or joins a community, so the Overview counts taps on the links.</>}>
+      <div className="grid gap-4 md:grid-cols-2">
+        <div>
+          <Label htmlFor="wa-channel-url">iCOPEDIA WhatsApp channel</Label>
+          <Input id="wa-channel-url" className="mt-1" placeholder="https://whatsapp.com/channel/…" value={channel} onChange={(e) => setChannel(e.target.value)} />
+        </div>
+        <div>
+          <Label htmlFor="wa-community-url">iCOPEDIA WhatsApp Community invite</Label>
+          <Input id="wa-community-url" className="mt-1" placeholder="https://chat.whatsapp.com/…" value={community} onChange={(e) => setCommunity(e.target.value)} />
+          {!m && <p className="mt-1 text-xs text-slate-500">Not set: the Community paragraph is left out of messages for now.</p>}
+        </div>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <Button size="sm" disabled={!dirty || !!problem || saving} onClick={save} className="bg-slate-900 text-white hover:bg-slate-800">
+          {saving && <Spinner className="mr-2" />} Save links
+        </Button>
+        {dirty && <Button size="sm" variant="ghost" onClick={() => { setChannel(urls.wa_channel_url); setCommunity(urls.wa_community_url); }}>Undo</Button>}
+        {problem && <span className="text-xs text-red-600">{problem}</span>}
+      </div>
+    </Panel>
+  );
+}
+
 // ---------------------------------------------------------------- editor
 
-function WaEditor({ row, onSaved }: { row: WaAutomation; onSaved: () => void }) {
+function WaEditor({ row, links, onSaved }: { row: WaAutomation; links: WaLinks; onSaved: () => void }) {
   const { profile } = useAdminAuth();
   const meta = AUTOMATIONS.find((a) => a.id === row.id)!;
   const isReminder = row.id === 'community_verify';
@@ -217,9 +301,9 @@ function WaEditor({ row, onSaved }: { row: WaAutomation; onSaved: () => void }) 
   }
 
   const sample = { full_name: profile?.full_name || 'Rahul Sharma', company_name: 'Acme Coatings' };
-  const previewText = useMemo(() => buildWaMessage(d.wa_body, sample, `${LINK_BASE}…`),
+  const previewText = useMemo(() => buildWaMessage(d.wa_body, sample, `${LINK_BASE}…`, links),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [d.wa_body, sample.full_name]);
+    [d.wa_body, sample.full_name, links.channel, links.community]);
 
   const schedule = isReminder
     ? `First ${d.wa_delay_hours ? `${d.wa_delay_hours} h after sign-up` : 'straight after sign-up'}, then every ${d.wa_repeat_days} days, at most ${d.wa_max_sends}. Same people as the email reminder (not verified, not waiting for review).`
@@ -249,7 +333,7 @@ function WaEditor({ row, onSaved }: { row: WaAutomation; onSaved: () => void }) 
             <Textarea id={`wa-${row.id}`} rows={13} maxLength={2000} value={d.wa_body}
               onChange={(e) => setD({ ...d, wa_body: e.target.value })} className="mt-1 text-[13px] leading-relaxed" />
             <p className="mt-1 text-xs text-slate-500">
-              <code className="rounded bg-slate-100 px-1">{'{{first_name}}'}</code> <code className="rounded bg-slate-100 px-1">{'{{link}}'}</code> (tracked link to icopedia.co) · <code className="rounded bg-slate-100 px-1">*bold*</code> <code className="rounded bg-slate-100 px-1">_italic_</code>
+              <code className="rounded bg-slate-100 px-1">{'{{first_name}}'}</code> <code className="rounded bg-slate-100 px-1">{'{{link}}'}</code> (tracked link to icopedia.co) · <code className="rounded bg-slate-100 px-1">{'{{channel_link}}'}</code> <code className="rounded bg-slate-100 px-1">{'{{community_link}}'}</code> (tracked; the paragraph is left out until that link is set above) · <code className="rounded bg-slate-100 px-1">*bold*</code> <code className="rounded bg-slate-100 px-1">_italic_</code>
             </p>
           </div>
           <div className={cn('grid gap-3', isReminder ? 'grid-cols-3' : 'grid-cols-1 sm:max-w-[12rem]')}>

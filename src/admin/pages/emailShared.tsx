@@ -25,6 +25,8 @@ export type WhatsAppRow = {
   not_on_whatsapp: number; opted_out: number; due_now: number;
   // Bot sends only (they have ticks): added by 20261203160000_whatsapp_analytics_ticks.sql.
   by_bot?: number; delivered?: number; read?: number; replied?: number;
+  // Taps on {{channel_link}} / {{community_link}}: 20261203180000_whatsapp_channel_community.sql.
+  channel_taps?: number; community_taps?: number;
 };
 type DailyRow = { day: string; automation_id: AutomationId; sent: number; opened: number };
 export type EmailAnalytics = {
@@ -348,13 +350,13 @@ export function WhatsAppStats({ rows, optedOut }: { rows: WhatsAppRow[]; optedOu
         <StatTile label="Delivered" value={pct(sum('delivered'), bot)} sub={`${n(sum('delivered'))} of ${n(bot)} bot messages`} />
         <StatTile label="Read" value={pct(sum('read'), bot)} sub={`${n(sum('read'))} blue ticks`} />
         <StatTile label="Replied" value={pct(sum('replied'), bot)} sub={`${n(sum('replied'))} wrote back`} />
-        <StatTile label="Link tapped" value={pct(sum('clicked'), sent)} sub={`${n(sum('clicked'))} taps`} />
+        <StatTile label="Link tapped" value={pct(sum('clicked'), sent)} sub={`${n(sum('clicked'))} app · ${n(sum('channel_taps'))} channel · ${n(sum('community_taps'))} community`} />
         <StatTile label="Not on WhatsApp" value={n(sum('not_on_whatsapp'))} sub={`${n(optedOut)} opted out (all time)`} />
       </div>
       <div className="-mx-2 mt-4 overflow-x-auto">
-        <table className="w-full min-w-[760px] text-left text-sm text-slate-600">
+        <table className="w-full min-w-[900px] text-left text-sm text-slate-600">
           <thead className="border-b border-slate-200">
-            <tr><Th>Message</Th><Th right>Sent</Th><Th right>Delivered</Th><Th right>Read</Th><Th right>Replied</Th><Th right>Link tapped</Th><Th right>Skipped</Th><Th right>Not on WhatsApp</Th><Th right>Opted out</Th><Th right>Queue</Th></tr>
+            <tr><Th>Message</Th><Th right>Sent</Th><Th right>Delivered</Th><Th right>Read</Th><Th right>Replied</Th><Th right>Link tapped</Th><Th right>Channel</Th><Th right>Community</Th><Th right>Skipped</Th><Th right>Not on WhatsApp</Th><Th right>Opted out</Th><Th right>Queue</Th></tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
             {AUTOMATIONS.map((a) => {
@@ -367,6 +369,8 @@ export function WhatsAppStats({ rows, optedOut }: { rows: WhatsAppRow[]; optedOu
                   <Td right>{n(r?.read ?? 0)} <span className="text-slate-400">({pct(r?.read ?? 0, r?.by_bot ?? 0)})</span></Td>
                   <Td right>{n(r?.replied ?? 0)} <span className="text-slate-400">({pct(r?.replied ?? 0, r?.by_bot ?? 0)})</span></Td>
                   <Td right>{n(r?.clicked ?? 0)} <span className="text-slate-400">({pct(r?.clicked ?? 0, r?.sent ?? 0)})</span></Td>
+                  <Td right>{n(r?.channel_taps ?? 0)}</Td>
+                  <Td right>{n(r?.community_taps ?? 0)}</Td>
                   <Td right>{n(r?.skipped ?? 0)}</Td>
                   <Td right><span className={(r?.not_on_whatsapp ?? 0) > 0 ? 'font-semibold text-red-600' : ''}>{n(r?.not_on_whatsapp ?? 0)}</span></Td>
                   <Td right>{n(r?.opted_out ?? 0)}</Td>

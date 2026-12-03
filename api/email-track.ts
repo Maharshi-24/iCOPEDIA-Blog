@@ -6,11 +6,19 @@ import { LOGO_URL, SITE_URL } from './_lib/email-template.js';
 // uuid, which only that recipient has.
 //   GET  ?o=<id>   open pixel (1x1 gif)
 //   GET  ?c=<id>   button click -> redirect to the email's button link
+//   GET  ?c=<id>&to=channel|community
+//                  WhatsApp messages' {{channel_link}} / {{community_link}}
+//                  (icopedia.co/go/<id>/channel) -> the iCOPEDIA WhatsApp
+//                  channel / Community, recording the tap
+//   Link-preview fetchers (WhatsApp, Facebook…) are redirected without
+//   counting, so the preview WhatsApp builds while a message is typed isn't
+//   taken for a tap.
 //   GET  ?u=<id>   unsubscribe page (a button, so link scanners can't unsubscribe anyone)
 //   POST ?u=<id>   unsubscribe (Gmail/Apple one-click, or the page's button);
 //                  body action=resubscribe undoes it
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PREVIEW_BOT_RE = /WhatsApp|facebookexternalhit|facebookcatalog|meta-externalagent|TelegramBot|Twitterbot|Slackbot|LinkedInBot|Discordbot|SkypeUriPreview|Googlebot/i;
 const GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
 
 type Info = { email?: string; unsubscribed?: boolean; url?: string } | null;
@@ -92,7 +100,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   if (req.method === 'GET' && pick('c')) {
-    const info = UUID_RE.test(pick('c')) ? await track(pick('c'), 'click') : null;
+    const to = pick('to');
+    const kind = to === 'channel' || to === 'community' ? to : 'click';
+    const bot = PREVIEW_BOT_RE.test(String(req.headers['user-agent'] ?? ''));
+    const info = UUID_RE.test(pick('c')) && !bot ? await track(pick('c'), kind) : null;
     const url = info?.url && /^https:\/\//.test(info.url) ? info.url : SITE_URL;
     res.setHeader('Location', url);
     return res.status(302).end();

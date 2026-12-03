@@ -8,7 +8,7 @@ import {
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { supabase } from '@/lib/supabase';
 import { cn } from '@/lib/utils';
-import { Spinner } from '../shared';
+import { Confirm, Spinner } from '../shared';
 import { automationLabel } from './emailShared';
 import { botCall, BotSettingsBody, LinkQr, prettyPhone, usePoll, useBot, waFormat, type Bot } from './WhatsAppBot';
 
@@ -476,6 +476,7 @@ function Conversation({ chat, bot, onBack, onChanged }: { chat: Chat; bot: Bot; 
           <div className="truncate text-[13px]" style={{ color: C.muted }}>{sub}</div>
         </div>
         {chat.opted_out && <span className="hidden shrink-0 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs text-amber-900 sm:inline">Opted out of automated messages</span>}
+        {chat.user_id && <OptOutButton userId={chat.user_id} optedOut={chat.opted_out} name={name} onChanged={onChanged} />}
         {chat.signed_up_at && (
           <span className="hidden shrink-0 text-xs lg:inline" style={{ color: C.muted }}>
             On iCOPEDIA since {new Date(chat.signed_up_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
@@ -535,6 +536,32 @@ function Conversation({ chat, bot, onBack, onChanged }: { chat: Chat; bot: Bot; 
         )}
       </footer>
     </>
+  );
+}
+
+/** Stop / allow automated WhatsApp messages for this person (same as them replying STOP / START). */
+function OptOutButton({ userId, optedOut, name, onChanged }: { userId: string; optedOut: boolean; name: string; onChanged: () => void }) {
+  return (
+    <Confirm
+      trigger={
+        <button className="shrink-0 rounded-full px-3 py-1 text-xs font-medium transition-colors hover:bg-black/5"
+          style={{ color: optedOut ? C.chipOnText : '#ea0038' }}>
+          {optedOut ? 'Allow automated messages' : 'Stop automated messages'}
+        </button>
+      }
+      title={optedOut ? `Send automated messages to ${name} again?` : `Stop automated messages to ${name}?`}
+      description={optedOut
+        ? 'They go back into the WhatsApp queue (welcome / verification reminder) when due. Same as them replying START.'
+        : 'They never get the automated welcome or reminder on WhatsApp again, until allowed here or they reply START. You can still chat with them here. Same as them replying STOP.'}
+      confirmLabel={optedOut ? 'Allow' : 'Stop messages'}
+      destructive={!optedOut}
+      onConfirm={async () => {
+        const { error } = await supabase.rpc('admin_whatsapp_set_opt_out', { p_user: userId, p_out: !optedOut });
+        if (error) toast.error(error.message);
+        else toast.success(optedOut ? 'Automated messages allowed' : 'Automated messages stopped');
+        onChanged();
+      }}
+    />
   );
 }
 
