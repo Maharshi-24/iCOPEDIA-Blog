@@ -11,7 +11,7 @@ import { useAdminAuth } from '../auth';
 import { attempt, Confirm, Empty, fmtDate, Loading, Panel, Pill, Spinner, timeAgo } from '../shared';
 import { personalise } from '../../../api/_lib/email-template';
 import { AUTOMATIONS, automationLabel, WA_GREEN, type AutomationId } from './emailShared';
-import { WhatsAppBotPanel } from './WhatsAppBot';
+import { BotSummary } from './WhatsAppBot';
 
 // WhatsApp send queue (backend migration 20261130140000_whatsapp_queue.sql).
 // Sent either by hand (the admin taps Send, WhatsApp opens with the message
@@ -101,7 +101,7 @@ export function WhatsAppTab({ autos, onSaved }: { autos: WaAutomation[]; onSaved
 
   return (
     <div className="space-y-6">
-      <WhatsAppBotPanel anyMessageOn={anyOn} />
+      <BotSummary />
       <Panel
         title="WhatsApp queue"
         description="People due a WhatsApp message now. With the bot's auto-send on, it works through this list by itself. You can still send one yourself: tap Send, WhatsApp opens with the message ready, then press send in WhatsApp."

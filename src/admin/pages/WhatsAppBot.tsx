@@ -1,23 +1,23 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
-import { Link2, Link2Off, Play, RefreshCw, Send } from 'lucide-react';
+import { ArrowRight, Link2Off, Play, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
 import { supabase } from '@/lib/supabase';
-import { cn } from '@/lib/utils';
-import { attempt, Confirm, Empty, fmtDate, Loading, Panel, Pill, Spinner, timeAgo } from '../shared';
-import { automationLabel, WA_GREEN } from './emailShared';
+import { attempt, Confirm, fmtDate, Panel, Pill, Spinner, timeAgo } from '../shared';
+import { WA_GREEN } from './emailShared';
 
 // The WhatsApp bot (repo whatsapp-icopedia, on Render) sends the WhatsApp
-// queue by itself from a linked number. Live state and actions go through
+// queue by itself from a linked number, and records every chat on that number
+// for the WhatsApp page (WhatsApp.tsx). Live state and actions go through
 // api/whatsapp-bot.ts (admin-checked; the bot's token stays on the server).
 // Its switch and pacing are columns on email_settings (backend migration
 // 20261203120000_whatsapp_bot_settings.sql), so they're saved like any other
 // setting and show in Change history.
 
-type BotSettings = {
+export type BotSettings = {
   wa_bot_enabled: boolean;
   wa_bot_daily_cap: number;
   wa_bot_min_gap_seconds: number;
@@ -26,7 +26,7 @@ type BotSettings = {
   send_end_hour: number;
 };
 
-type BotStatus = {
+export type BotStatus = {
   whatsapp: { linked: boolean; connected: boolean; number?: string; last_event?: string };
   queue: {
     settings?: { sent_today: number; daily_cap: number };
@@ -37,18 +37,24 @@ type BotStatus = {
   db_error?: string;
 };
 
-type BotSend = {
-  id: string; automation_id: string; to_phone: string; status: 'sent' | 'failed';
-  created_at: string; clicked_at: string | null; user_profiles: { full_name: string | null } | null;
-};
-
 const SETTINGS_COLS = 'wa_bot_enabled, wa_bot_daily_cap, wa_bot_min_gap_seconds, wa_bot_max_gap_seconds, send_start_hour, send_end_hour';
 
 /** "919876543210" -> "+91 98765 43210" */
-const prettyPhone = (digits?: string) =>
+export const prettyPhone = (digits?: string | null) =>
   !digits ? '' : digits.length === 12 && digits.startsWith('91') ? `+91 ${digits.slice(2, 7)} ${digits.slice(7)}` : `+${digits}`;
 
-async function botCall<T>(init: { view?: 'status' | 'qr'; body?: Record<string, unknown> }): Promise<T> {
+/** WhatsApp's own formatting: *bold*, _italic_, ~strike~, links. Returns HTML. */
+export function waFormat(text: string) {
+  const esc = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return esc
+    .replace(/\*([^*\n]+)\*/g, '<strong>$1</strong>')
+    .replace(/(^|\s)_([^_\n]+)_/g, '$1<em>$2</em>')
+    .replace(/~([^~\n]+)~/g, '<s>$1</s>')
+    .replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer" style="color:#027eb5;text-decoration:underline">$1</a>');
+}
+
+/** Calls api/whatsapp-bot.ts as the signed-in admin. */
+export async function botCall<T>(init: { view?: 'status' | 'qr'; body?: Record<string, unknown> }): Promise<T> {
   const { data } = await supabase.auth.getSession();
   const res = await fetch(init.body ? '/api/whatsapp-bot' : `/api/whatsapp-bot?view=${init.view ?? 'status'}`, {
     method: init.body ? 'POST' : 'GET',
@@ -64,7 +70,7 @@ async function botCall<T>(init: { view?: 'status' | 'qr'; body?: Record<string, 
 }
 
 /** Re-runs fn every ms while the tab is visible. */
-function usePoll(fn: () => void, ms: number, on = true) {
+export function usePoll(fn: () => void, ms: number, on = true) {
   useEffect(() => {
     if (!on) return;
     fn();
@@ -73,48 +79,83 @@ function usePoll(fn: () => void, ms: number, on = true) {
   }, [fn, ms, on]);
 }
 
-export function WhatsAppBotPanel({ anyMessageOn }: { anyMessageOn: boolean }) {
+/** Live bot state (from the bot) and its settings (from the database). */
+export function useBot() {
   const [status, setStatus] = useState<BotStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [settings, setSettings] = useState<BotSettings | null>(null);
-  const [sends, setSends] = useState<BotSend[] | null>(null);
-  const [linking, setLinking] = useState(false);
-  const [busy, setBusy] = useState<string | null>(null);
 
   const loadStatus = useCallback(() => {
     botCall<BotStatus>({ view: 'status' })
       .then((s) => { setStatus(s); setStatusError(null); })
       .catch((e: Error) => setStatusError(e.message));
   }, []);
-
-  const loadDb = useCallback(async () => {
-    const [s, l] = await Promise.all([
-      supabase.from('email_settings').select(SETTINGS_COLS).maybeSingle(),
-      supabase.from('email_sends')
-        .select('id, automation_id, to_phone, status, created_at, clicked_at, user_profiles(full_name)')
-        .eq('channel', 'whatsapp').is('sent_by', null).in('status', ['sent', 'failed'])
-        .order('created_at', { ascending: false }).limit(15),
-    ]);
-    if (s.error) toast.error(s.error.message);
-    else setSettings(s.data as BotSettings);
-    setSends((l.data as unknown as BotSend[]) ?? []);
+  const loadSettings = useCallback(async () => {
+    const { data, error } = await supabase.from('email_settings').select(SETTINGS_COLS).maybeSingle();
+    if (error) toast.error(error.message);
+    else setSettings(data as BotSettings);
   }, []);
-
   usePoll(loadStatus, 15_000);
-  usePoll(loadDb, 30_000);
+  usePoll(loadSettings, 60_000);
 
-  const onLinked = useCallback(() => {
-    setLinking(false);
-    loadStatus();
-    toast.success('Number linked');
-  }, [loadStatus]);
-
+  const reload = useCallback(() => { loadStatus(); loadSettings(); }, [loadStatus, loadSettings]);
   const wa = status?.whatsapp;
-  const q = status?.queue;
   const offline = !!statusError;
   const linked = !!wa?.linked;
+  const connected = linked && !!wa?.connected;
+  const paused = !!status?.queue.paused_until && new Date(status.queue.paused_until) > new Date();
   const on = !!settings?.wa_bot_enabled;
-  const paused = q?.paused_until && new Date(q.paused_until) > new Date();
+  return { status, statusError, settings, reload, loadStatus, loadSettings, offline, linked, connected, paused, on };
+}
+export type Bot = ReturnType<typeof useBot>;
+
+export function botPill(bot: Bot) {
+  return bot.offline ? <Pill tone="red">Bot offline</Pill>
+    : !bot.status ? <Pill>Checking…</Pill>
+    : !bot.linked ? <Pill tone="amber">Number not linked</Pill>
+    : !bot.connected ? <Pill tone="amber">Reconnecting</Pill>
+    : bot.paused ? <Pill tone="red">Paused</Pill>
+    : bot.on ? <Pill tone="green">Auto-sending</Pill>
+    : <Pill>Auto-send off</Pill>;
+}
+
+const hours = (s: BotSettings) => `${String(s.send_start_hour).padStart(2, '0')}:00–${String(s.send_end_hour).padStart(2, '0')}:00`;
+
+/** One-line bot summary for the Automated messages → WhatsApp tab. */
+export function BotSummary() {
+  const bot = useBot();
+  const q = bot.status?.queue;
+  return (
+    <Panel>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-slate-900">WhatsApp bot</span>
+            {botPill(bot)}
+            {bot.linked && <span className="text-sm text-slate-500">{prettyPhone(bot.status?.whatsapp.number)}</span>}
+          </div>
+          <p className="mt-0.5 text-sm text-slate-500">
+            {q?.settings ? `${q.settings.sent_today} of ${q.settings.daily_cap} sent today` : 'Sends the queue below by itself when auto-send is on'}
+            {bot.settings ? ` · ${hours(bot.settings)} IST` : ''}
+            {q?.note && bot.connected ? ` · ${q.note}` : ''}
+          </p>
+        </div>
+        <Button asChild size="sm" className="shrink-0 text-white hover:opacity-90" style={{ background: WA_GREEN }}>
+          <Link to="/admin/whatsapp">Open WhatsApp <ArrowRight className="ml-1.5 h-4 w-4" /></Link>
+        </Button>
+      </div>
+    </Panel>
+  );
+}
+
+// ---------------------------------------------------------------- settings
+
+/** Everything about the bot itself: status, auto-send, pacing, link. */
+export function BotSettingsBody({ bot, anyMessageOn }: { bot: Bot; anyMessageOn: boolean | null }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const { status, settings } = bot;
+  const wa = status?.whatsapp;
+  const q = status?.queue;
 
   async function act(action: 'run' | 'logout', success: string) {
     setBusy(action);
@@ -125,141 +166,98 @@ export function WhatsAppBotPanel({ anyMessageOn }: { anyMessageOn: boolean }) {
       toast.error((e as Error).message);
     }
     setBusy(null);
-    window.setTimeout(() => { loadStatus(); loadDb(); }, 1500);
+    window.setTimeout(bot.reload, 1500);
   }
 
   async function setEnabled(next: boolean) {
     const ok = await attempt(() => supabase.from('email_settings').update({ wa_bot_enabled: next }).eq('id', true),
       next ? 'Auto-send is on' : 'Auto-send is off');
     if (!ok) return;
-    await loadDb();
     // Start now instead of at the next check (up to 10 minutes).
     if (next) botCall({ body: { action: 'run' } }).catch(() => {});
-    window.setTimeout(loadStatus, 1500);
+    window.setTimeout(bot.reload, 1500);
   }
 
-  const pill = offline ? <Pill tone="red">Bot offline</Pill>
-    : !status ? <Pill>Checking…</Pill>
-    : !linked ? <Pill tone="amber">Number not linked</Pill>
-    : !wa?.connected ? <Pill tone="amber">Reconnecting</Pill>
-    : paused ? <Pill tone="red">Paused</Pill>
-    : on ? <Pill tone="green">Auto-sending</Pill>
-    : <Pill>Connected · auto-send off</Pill>;
-
   return (
-    <Panel
-      title="WhatsApp bot"
-      description={<>Sends the queue below by itself from the linked WhatsApp number, only between {settings ? `${String(settings.send_start_hour).padStart(2, '0')}:00–${String(settings.send_end_hour).padStart(2, '0')}:00` : 'the send hours'} IST (Sending rules), with a random gap between messages. Unofficial WhatsApp connection: keep the daily limit low.</>}
-      actions={
-        <div className="flex items-center gap-2">
-          {pill}
-          {settings && (
-            <Confirm
-              trigger={<Button size="sm" disabled={!linked && !on} variant={on ? 'outline' : 'default'}
-                className={on ? '' : 'text-white hover:opacity-90'} style={on ? undefined : { background: WA_GREEN }}>
-                {on ? 'Turn off auto-send' : 'Turn on auto-send'}</Button>}
-              title={on ? 'Stop the bot sending?' : 'Let the bot send WhatsApp messages?'}
-              description={on
-                ? 'Nothing more is sent by the bot. The queue stays, and you can still send by hand.'
-                : <>The bot will message people in the queue from {prettyPhone(wa?.number) || 'the linked number'}, at most {settings.wa_bot_daily_cap} a day, during send hours.{!anyMessageOn && <> <b>WhatsApp is off for both messages below</b>, so nothing will be due until you turn one on.</>}</>}
-              confirmLabel={on ? 'Turn off' : 'Turn on'}
-              onConfirm={() => setEnabled(!on)}
-            />
-          )}
-        </div>
-      }
-    >
-      {offline && (
-        <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
-          {statusError} Render restarts free services now and then; it usually comes back within a minute.
+    <div className="space-y-6">
+      {bot.offline && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
+          {bot.statusError} Render restarts free services now and then; it usually comes back within a minute.
         </div>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-        <div className="space-y-5">
-          {!status && !offline ? <Loading /> : (
-            <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
-              <Fact label="Number">{linked ? prettyPhone(wa?.number) : '—'}</Fact>
-              <Fact label="Connection">
-                {offline ? 'Unknown' : !linked ? 'Not linked' : wa?.connected ? 'Connected' : 'Reconnecting…'}
-              </Fact>
-              <Fact label="Sent today">
-                {q?.settings ? `${q.settings.sent_today} of ${q.settings.daily_cap}` : '—'}
-              </Fact>
-              <Fact label="Last sent">{q?.last_sent ? timeAgo(q.last_sent) : '—'}</Fact>
-              <Fact label="Right now">
-                {q?.sending ? 'Working through the queue' : q?.note || '—'}
-              </Fact>
-              <Fact label="Next check">
-                {q?.next_run && new Date(q.next_run) > new Date()
-                  ? new Date(q.next_run).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }) : '—'}
-              </Fact>
-            </dl>
-          )}
-
-          {paused && (
-            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-              Paused until {fmtDate(q!.paused_until)} after repeated send failures. Check the phone still has WhatsApp working, then press <b>Check queue now</b> to resume.
-            </div>
-          )}
-          {(q?.last_error || status?.db_error) && (
-            <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
-              <span className="font-medium text-slate-700">Last problem:</span> {status?.db_error || q?.last_error}
-            </div>
-          )}
-          {wa?.last_event && /LOGGED OUT|BAN/.test(wa.last_event) && (
-            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{wa.last_event.replace(/^\S+\s/, '')}</div>
-          )}
-
-          <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" disabled={offline || !linked || busy === 'run'}
-              onClick={() => act('run', paused ? 'Resumed: checking the queue' : 'Checking the queue now')}>
-              {busy === 'run' ? <Spinner className="mr-1.5" /> : <Play className="mr-1.5 h-4 w-4" />} Check queue now
-            </Button>
-            <TestSend disabled={offline || !linked} />
-            {linked ? (
-              <Confirm
-                trigger={<Button size="sm" variant="ghost" disabled={offline || busy === 'logout'} className="text-red-600 hover:bg-red-50 hover:text-red-700">
-                  <Link2Off className="mr-1.5 h-4 w-4" /> Unlink number</Button>}
-                title="Unlink the WhatsApp number?"
-                description="The bot logs out and stops sending. To use it again, link a number with a QR code. Use this to switch to a different number."
-                confirmLabel="Unlink" destructive
-                onConfirm={() => act('logout', 'Number unlinked')}
-              />
-            ) : (
-              <Button size="sm" disabled={offline} onClick={() => setLinking(true)}
-                className="text-white hover:opacity-90" style={{ background: WA_GREEN }}>
-                <Link2 className="mr-1.5 h-4 w-4" /> Link a number
-              </Button>
-            )}
-          </div>
-
-          {linking && !linked && <LinkQr onLinked={onLinked} />}
-        </div>
-
-        <div className="space-y-5">
-          {settings && <Pacing settings={settings} onSaved={loadDb} />}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between gap-3">
           <div>
-            <div className="mb-2 text-xs font-medium uppercase tracking-wide text-slate-500">Sent by the bot</div>
-            {!sends ? <Loading /> : sends.length === 0 ? <Empty>The bot hasn't sent anything yet.</Empty> : (
-              <ul className="space-y-1.5">
-                {sends.map((s) => (
-                  <li key={s.id} className="flex items-center justify-between gap-3 text-sm">
-                    <span className="min-w-0 truncate" title={fmtDate(s.created_at)}>
-                      <span className="font-medium text-slate-900">{s.user_profiles?.full_name || prettyPhone(s.to_phone)}</span>
-                      <span className="text-slate-500"> · {automationLabel(s.automation_id)} · {timeAgo(s.created_at)}</span>
-                    </span>
-                    {s.status === 'failed' ? <Pill tone="red">Not on WhatsApp</Pill>
-                      : s.clicked_at ? <Pill tone="blue">Link tapped</Pill>
-                      : <Pill tone="green">Sent</Pill>}
-                  </li>
-                ))}
-              </ul>
-            )}
+            <div className="text-sm font-semibold text-slate-900">Auto-send</div>
+            <p className="text-xs text-slate-500">
+              Sends the WhatsApp queue (welcome and verification reminder) by itself
+              {settings ? `, only ${hours(settings)} IST` : ''}. Hours are in Automated messages → Sending rules.
+            </p>
           </div>
+          {settings && (
+            <Confirm
+              trigger={<Button size="sm" disabled={!bot.linked && !bot.on} variant={bot.on ? 'outline' : 'default'}
+                className={bot.on ? 'shrink-0' : 'shrink-0 text-white hover:opacity-90'} style={bot.on ? undefined : { background: WA_GREEN }}>
+                {bot.on ? 'Turn off' : 'Turn on'}</Button>}
+              title={bot.on ? 'Stop the bot sending?' : 'Let the bot send WhatsApp messages?'}
+              description={bot.on
+                ? 'Nothing more is sent by the bot. The queue stays, and you can still send by hand.'
+                : <>The bot will message people in the queue from {prettyPhone(wa?.number) || 'the linked number'}, at most {settings.wa_bot_daily_cap} a day, during send hours.{anyMessageOn === false && <> <b>WhatsApp is off for both messages</b> (Automated messages → WhatsApp), so nothing will be due until you turn one on.</>}</>}
+              confirmLabel={bot.on ? 'Turn off' : 'Turn on'}
+              onConfirm={() => setEnabled(!bot.on)}
+            />
+          )}
         </div>
-      </div>
-    </Panel>
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-3 rounded-lg bg-slate-50 p-3 text-sm">
+          <Fact label="Status">{botPill(bot)}</Fact>
+          <Fact label="Sent today">{q?.settings ? `${q.settings.sent_today} of ${q.settings.daily_cap}` : '—'}</Fact>
+          <Fact label="Right now">{q?.sending ? 'Working through the queue' : q?.note || '—'}</Fact>
+          <Fact label="Last sent">{q?.last_sent ? timeAgo(q.last_sent) : '—'}</Fact>
+          <Fact label="Next check">
+            {q?.next_run && new Date(q.next_run) > new Date()
+              ? new Date(q.next_run).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }) : '—'}
+          </Fact>
+          <Fact label="Number">{bot.linked ? prettyPhone(wa?.number) : 'Not linked'}</Fact>
+        </dl>
+        {bot.paused && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            Paused until {fmtDate(q!.paused_until)} after repeated send failures. Check the phone still has WhatsApp working, then press <b>Check queue now</b> to resume.
+          </div>
+        )}
+        {(q?.last_error || status?.db_error) && (
+          <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
+            <span className="font-medium text-slate-700">Last problem:</span> {status?.db_error || q?.last_error}
+          </div>
+        )}
+        {wa?.last_event && /LOGGED OUT|BAN/.test(wa.last_event) && (
+          <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{wa.last_event.replace(/^\S+\s/, '')}</div>
+        )}
+        <Button size="sm" variant="outline" disabled={bot.offline || !bot.linked || busy === 'run'}
+          onClick={() => act('run', bot.paused ? 'Resumed: checking the queue' : 'Checking the queue now')}>
+          {busy === 'run' ? <Spinner className="mr-1.5" /> : <Play className="mr-1.5 h-4 w-4" />} Check queue now
+        </Button>
+      </section>
+
+      {settings && <Pacing settings={settings} onSaved={bot.loadSettings} />}
+
+      <section className="space-y-2 border-t border-slate-200 pt-5">
+        <div className="text-sm font-semibold text-slate-900">Linked number</div>
+        <p className="text-xs text-slate-500">
+          The bot is a linked device of {bot.linked ? prettyPhone(wa?.number) : 'a WhatsApp number'}. Keep that phone switched on with WhatsApp installed; after about 14 days offline WhatsApp unlinks its devices.
+        </p>
+        {bot.linked && (
+          <Confirm
+            trigger={<Button size="sm" variant="ghost" disabled={bot.offline || busy === 'logout'} className="text-red-600 hover:bg-red-50 hover:text-red-700">
+              <Link2Off className="mr-1.5 h-4 w-4" /> Unlink number</Button>}
+            title="Unlink the WhatsApp number?"
+            description="The bot logs out and stops sending. To use it again, link a number with a QR code. Use this to switch to a different number."
+            confirmLabel="Unlink" destructive
+            onConfirm={() => act('logout', 'Number unlinked')}
+          />
+        )}
+      </section>
+    </div>
   );
 }
 
@@ -271,8 +269,6 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
     </div>
   );
 }
-
-// ---------------------------------------------------------------- pacing
 
 function Pacing({ settings, onSaved }: { settings: BotSettings; onSaved: () => void }) {
   const [d, setD] = useState(settings);
@@ -299,22 +295,22 @@ function Pacing({ settings, onSaved }: { settings: BotSettings; onSaved: () => v
   }
 
   return (
-    <div>
-      <div className="mb-2 text-xs font-medium uppercase tracking-wide text-slate-500">Pacing</div>
+    <section className="space-y-2 border-t border-slate-200 pt-5">
+      <div className="text-sm font-semibold text-slate-900">Pacing</div>
       <div className="grid grid-cols-3 gap-3">
         <Num id="bot-cap" label="Daily limit" suffix="msgs" value={d.wa_bot_daily_cap} onChange={(v) => setD({ ...d, wa_bot_daily_cap: v })} />
         <Num id="bot-min" label="Gap at least" suffix="sec" value={d.wa_bot_min_gap_seconds} onChange={(v) => setD({ ...d, wa_bot_min_gap_seconds: v })} />
         <Num id="bot-max" label="Gap at most" suffix="sec" value={d.wa_bot_max_gap_seconds} onChange={(v) => setD({ ...d, wa_bot_max_gap_seconds: v })} />
       </div>
-      <p className="mt-1.5 text-xs text-slate-500">New number? Keep the limit at 10–15 for the first week. Each message waits a random time between the two gaps.</p>
-      <div className="mt-2 flex flex-wrap items-center gap-2">
+      <p className="text-xs text-slate-500">New number? Keep the limit at 10–15 for the first week. Each automated message waits a random time between the two gaps. Replies you type are sent straight away.</p>
+      <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" disabled={!dirty || !!problem || saving} onClick={save} className="bg-slate-900 text-white hover:bg-slate-800">
           {saving && <Spinner className="mr-2" />} Save
         </Button>
         {dirty && <Button size="sm" variant="ghost" onClick={() => setD(settings)}>Undo</Button>}
         {problem && <span className="text-xs text-red-600">{problem}</span>}
       </div>
-    </div>
+    </section>
   );
 }
 
@@ -331,9 +327,10 @@ function Num({ id, label, value, onChange, suffix }: { id: string; label: string
   );
 }
 
-// ---------------------------------------------------------------- link / test
+// ---------------------------------------------------------------- link
 
-function LinkQr({ onLinked }: { onLinked: () => void }) {
+/** The QR code to scan, refreshed every few seconds until linked. */
+export function LinkQr({ onLinked }: { onLinked: () => void }) {
   const [qr, setQr] = useState<{ linked: boolean; png?: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const poll = useCallback(() => {
@@ -344,61 +341,10 @@ function LinkQr({ onLinked }: { onLinked: () => void }) {
   usePoll(poll, 4_000);
 
   return (
-    <div className="rounded-xl border border-slate-200 p-4">
-      <div className="text-sm font-medium text-slate-900">Scan with the phone that has the bot's number</div>
-      <p className="mt-0.5 text-xs text-slate-500">WhatsApp → Settings → Linked devices → Link a device. The code changes every few seconds.</p>
-      <div className="mt-3 flex h-[240px] items-center justify-center">
-        {error ? <span className="text-sm text-red-600">{error}</span>
-          : qr?.png ? <img src={qr.png} alt="WhatsApp link QR code" width={240} height={240} className="rounded" />
-          : <span className="flex items-center gap-2 text-sm text-slate-500"><RefreshCw className="h-4 w-4 animate-spin" /> Getting a code…</span>}
-      </div>
-    </div>
-  );
-}
-
-function TestSend({ disabled }: { disabled: boolean }) {
-  const [open, setOpen] = useState(false);
-  const [phone, setPhone] = useState('');
-  const [text, setText] = useState('Test message from the iCOPEDIA WhatsApp bot ✅');
-  const [sending, setSending] = useState(false);
-
-  async function send() {
-    setSending(true);
-    try {
-      await botCall({ body: { action: 'test', phone, text } });
-      toast.success('Test message sent');
-      setOpen(false);
-    } catch (e) {
-      toast.error((e as Error).message);
-    }
-    setSending(false);
-  }
-
-  if (!open) {
-    return (
-      <Button size="sm" variant="outline" disabled={disabled} onClick={() => setOpen(true)}>
-        <Send className="mr-1.5 h-4 w-4" /> Send test
-      </Button>
-    );
-  }
-  return (
-    <div className={cn('w-full space-y-2 rounded-xl border border-slate-200 p-3')}>
-      <div>
-        <Label htmlFor="bot-test-phone" className="text-xs">To (with country code)</Label>
-        <Input id="bot-test-phone" inputMode="tel" placeholder="91 98765 43210" value={phone} onChange={(e) => setPhone(e.target.value)} className="mt-1" />
-      </div>
-      <div>
-        <Label htmlFor="bot-test-text" className="text-xs">Message</Label>
-        <Textarea id="bot-test-text" rows={3} maxLength={2000} value={text} onChange={(e) => setText(e.target.value)} className="mt-1 text-[13px]" />
-      </div>
-      <p className="text-xs text-slate-500">Goes out straight away, outside the queue and its limits. Not logged.</p>
-      <div className="flex gap-2">
-        <Button size="sm" disabled={sending || phone.replace(/\D/g, '').length < 10 || !text.trim()} onClick={send}
-          className="text-white hover:opacity-90" style={{ background: WA_GREEN }}>
-          {sending && <Spinner className="mr-2" />} Send
-        </Button>
-        <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>
-      </div>
+    <div className="flex h-[264px] w-[264px] items-center justify-center rounded-lg bg-white">
+      {error ? <span className="px-4 text-center text-sm text-red-600">{error}</span>
+        : qr?.png ? <img src={qr.png} alt="WhatsApp link QR code" width={264} height={264} />
+        : <span className="flex items-center gap-2 text-sm text-slate-500"><RefreshCw className="h-4 w-4 animate-spin" /> Getting a code…</span>}
     </div>
   );
 }

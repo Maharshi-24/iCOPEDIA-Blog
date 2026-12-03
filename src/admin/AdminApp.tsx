@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import {
-  Activity, BarChart3, MailCheck, Inbox, Gauge, LayoutGrid, Megaphone, Bell, Building2, Globe, LayoutDashboard, LogOut, Mail, Menu, MessagesSquare, Newspaper, ShieldCheck, Smartphone, UserCheck, Users, Video, X,
+  Activity, BarChart3, MailCheck, Inbox, Gauge, LayoutGrid, Megaphone, Bell, Building2, Globe, LayoutDashboard, LogOut, Mail, Menu, MessageCircle, MessagesSquare, Newspaper, ShieldCheck, Smartphone, UserCheck, Users, Video, X,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Toaster } from '@/components/ui/sonner';
@@ -14,6 +14,7 @@ import LoginAccess from './pages/LoginAccess';
 import Notifications from './pages/Notifications';
 import EmailPage from './pages/Email';
 import AutomatedEmails from './pages/AutomatedEmails';
+import WhatsAppPage from './pages/WhatsApp';
 import Versions from './pages/Versions';
 import UsersPage from './pages/Users';
 import Companies from './pages/Companies';
@@ -43,6 +44,7 @@ const NAV = [
   { to: 'login-access', label: 'Login activity', icon: UserCheck, element: <LoginAccess /> },
   { to: 'notifications', label: 'Notifications', icon: Bell, element: <Notifications /> },
   { to: 'email', label: 'Email', icon: Mail, element: <EmailPage /> },
+  { to: 'whatsapp', label: 'WhatsApp', icon: MessageCircle, element: <WhatsAppPage /> },
   { to: 'automated-emails', label: 'Automated messages', icon: MailCheck, element: <AutomatedEmails /> },
   { to: 'contact', label: 'Contact messages', icon: Inbox, element: <ContactMessages /> },
   { to: 'versions', label: 'App versions', icon: Smartphone, element: <Versions /> },
@@ -94,6 +96,9 @@ function Shell() {
   const location = useLocation();
   useEffect(() => setOpen(false), [location.pathname]);
   const newContacts = useNewContactCount(location.pathname);
+  const waUnread = useWhatsAppUnread(location.pathname);
+  // The WhatsApp page is a full-screen app, edge to edge.
+  const fullBleed = location.pathname.startsWith('/admin/whatsapp');
 
   const nav = (
     <nav className="flex flex-col gap-0.5">
@@ -106,6 +111,12 @@ function Shell() {
           {({ isActive }) => (
             <>
               <Icon className="h-4 w-4" /> <span className="flex-1">{label}</span>
+              {to === 'whatsapp' && waUnread > 0 && (
+                <span className={cn('min-w-[1.25rem] rounded-full px-1.5 text-center text-xs font-semibold tabular-nums leading-5',
+                  isActive ? 'bg-white text-slate-900' : 'bg-[#25d366] text-white')}>
+                  {waUnread > 99 ? '99+' : waUnread}
+                </span>
+              )}
               {to === 'contact' && newContacts > 0 && (
                 <span className={cn('min-w-[1.25rem] rounded-full px-1.5 text-center text-xs font-semibold tabular-nums leading-5',
                   isActive ? 'bg-white text-slate-900' : 'bg-amber-400 text-slate-900')}>
@@ -170,9 +181,9 @@ function Shell() {
         </div>
       )}
 
-      <main className="px-4 py-6 sm:px-6 lg:ml-60 lg:px-10 lg:py-8">
+      <main className={fullBleed ? 'lg:ml-60' : 'px-4 py-6 sm:px-6 lg:ml-60 lg:px-10 lg:py-8'}>
         {/* The mail client is a three-pane app and needs the full width. */}
-        <div className={cn('mx-auto', (location.pathname.startsWith('/admin/email') || location.pathname.startsWith('/admin/automated-emails')) ? 'max-w-[1600px]' : 'max-w-6xl')}>
+        <div className={cn(fullBleed ? '' : 'mx-auto', fullBleed ? '' : (location.pathname.startsWith('/admin/email') || location.pathname.startsWith('/admin/automated-emails')) ? 'max-w-[1600px]' : 'max-w-6xl')}>
           <Routes>
             {NAV.map(({ to, element }) => (
               <Route key={to} index={to === ''} path={to === '' ? undefined : to} element={element} />
@@ -185,6 +196,23 @@ function Shell() {
       </main>
     </div>
   );
+}
+
+/** WhatsApp messages nobody has opened yet, for the sidebar badge. */
+function useWhatsAppUnread(pathname: string) {
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    let live = true;
+    const refresh = async () => {
+      const { count } = await supabase.from('whatsapp_messages')
+        .select('id', { count: 'exact', head: true }).eq('direction', 'in').is('seen_at', null);
+      if (live) setCount(count ?? 0);
+    };
+    refresh();
+    const id = window.setInterval(() => { if (document.visibilityState === 'visible') refresh(); }, 20_000);
+    return () => { live = false; window.clearInterval(id); };
+  }, [pathname]);
+  return count;
 }
 
 /** Count of contact messages still marked New, for the sidebar badge. */

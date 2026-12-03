@@ -1,14 +1,16 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { isAdmin } from './_lib/supabase.js';
+import { isAdmin, SUPABASE_ANON_KEY, SUPABASE_URL } from './_lib/supabase.js';
 
 // Admin-only bridge to the WhatsApp bot (repo whatsapp-icopedia, on Render),
-// for the "WhatsApp bot" panel on /admin/automated-emails -> WhatsApp. The
-// bot's ADMIN_TOKEN stays here; the browser only sends its admin session.
+// for the WhatsApp page (/admin/whatsapp) and the bot summary on Automated
+// messages -> WhatsApp. The bot's ADMIN_TOKEN stays here; the browser only
+// sends its admin session.
 //
 // GET  ?view=status                       -> connection, settings, last run/error
 // GET  ?view=qr                           -> { linked, number } or { png } to scan
 // POST { action: 'run' }                  -> check the queue now (lifts a pause)
-// POST { action: 'test', phone, text }    -> send one message (not logged)
+// POST { action: 'send', phone, text }    -> send one message from the chat
+//                                            (saved in whatsapp_messages with the admin as sender)
 // POST { action: 'logout' }               -> unlink the number
 //
 // Env: WHATSAPP_BOT_URL (https://whatsapp-icopedia.onrender.com),
@@ -18,7 +20,20 @@ const BOT_URL = (process.env.WHATSAPP_BOT_URL || '').replace(/\/+$/, '');
 const BOT_TOKEN = process.env.WHATSAPP_BOT_TOKEN || '';
 
 const GET_PATHS: Record<string, string> = { status: '/status', qr: '/qr.json' };
-const POST_PATHS: Record<string, string> = { run: '/run', test: '/test', logout: '/logout' };
+const POST_PATHS: Record<string, string> = { run: '/run', send: '/send', test: '/send', logout: '/logout' };
+
+/** The signed-in admin's user id, recorded as the sender of a chat reply. */
+async function adminId(req: VercelRequest): Promise<string> {
+  try {
+    const r = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+      headers: { apikey: SUPABASE_ANON_KEY, Authorization: req.headers.authorization ?? '' },
+    });
+    const u = (await r.json()) as { id?: string };
+    return u.id ?? '';
+  } catch {
+    return '';
+  }
+}
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader('Cache-Control', 'no-store');
@@ -36,12 +51,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   } else {
     const b = (req.body ?? {}) as Record<string, unknown>;
     path = POST_PATHS[String(b.action)];
-    if (b.action === 'test') {
+    if (b.action === 'send' || b.action === 'test') {
       const phone = String(b.phone ?? '').replace(/\D/g, '');
       const text = String(b.text ?? '').trim();
       if (phone.length < 10 || phone.length > 15) return res.status(400).json({ message: 'Enter the number with country code, e.g. 91 98765 43210' });
-      if (!text || text.length > 2000) return res.status(400).json({ message: 'Message must be 1–2000 characters' });
-      body = JSON.stringify({ phone, text });
+      if (!text || text.length > 4000) return res.status(400).json({ message: 'Message must be 1–4000 characters' });
+      body = JSON.stringify({ phone, text, by: await adminId(req) });
     }
   }
   if (!path) return res.status(400).json({ message: 'Unknown action' });
