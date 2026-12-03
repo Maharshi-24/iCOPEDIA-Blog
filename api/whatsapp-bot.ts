@@ -12,6 +12,7 @@ import { isAdmin, SUPABASE_ANON_KEY, SUPABASE_URL } from './_lib/supabase.js';
 // POST { action: 'run' }                  -> check the queue now (lifts a pause)
 // POST { action: 'send', phone, text }    -> send one message from the chat
 //                                            (saved in whatsapp_messages with the admin as sender)
+// POST { action: 'pair', phone }          -> { code } to type on that phone (link without QR)
 // POST { action: 'logout' }               -> unlink the number
 //
 // Env: WHATSAPP_BOT_URL (https://whatsapp-icopedia.onrender.com),
@@ -21,7 +22,7 @@ const BOT_URL = (process.env.WHATSAPP_BOT_URL || '').replace(/\/+$/, '');
 const BOT_TOKEN = process.env.WHATSAPP_BOT_TOKEN || '';
 
 const GET_PATHS: Record<string, string> = { status: '/status', qr: '/qr.json' };
-const POST_PATHS: Record<string, string> = { run: '/run', send: '/send', test: '/send', logout: '/logout' };
+const POST_PATHS: Record<string, string> = { run: '/run', send: '/send', test: '/send', pair: '/pair', logout: '/logout' };
 
 /** The signed-in admin's user id, recorded as the sender of a chat reply. */
 async function adminId(req: VercelRequest): Promise<string> {
@@ -87,6 +88,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (phone.length < 10 || phone.length > 15) return res.status(400).json({ message: 'Enter the number with country code, e.g. 91 98765 43210' });
       if (!text || text.length > 4000) return res.status(400).json({ message: 'Message must be 1–4000 characters' });
       body = JSON.stringify({ phone, text, by: await adminId(req) });
+    }
+    if (b.action === 'pair') {
+      const phone = String(b.phone ?? '').replace(/\D/g, '');
+      if (phone.length < 10 || phone.length > 15) return res.status(400).json({ message: 'Enter the number with country code, e.g. 91 98765 43210' });
+      body = JSON.stringify({ phone });
     }
   }
   if (!path) return res.status(400).json({ message: 'Unknown action' });

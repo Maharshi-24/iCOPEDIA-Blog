@@ -381,23 +381,94 @@ function Welcome({ bot, onSettings }: { bot: Bot; onSettings: () => void }) {
 }
 
 function LinkScreen({ onLinked }: { onLinked: () => void }) {
+  const [mode, setMode] = useState<'qr' | 'code'>('qr');
   return (
     <div className="flex h-full items-center justify-center overflow-y-auto p-6" style={{ background: '#f8f9fa' }}>
       <div className="flex max-w-3xl flex-col gap-10 rounded-xl bg-white p-10 shadow-sm md:flex-row md:items-center">
         <div className="space-y-6">
           <h1 className="text-[26px] font-light" style={{ color: '#41525d' }}>Link the iCOPEDIA WhatsApp number</h1>
-          <ol className="space-y-4 text-[17px]" style={{ color: '#3b4a54' }}>
-            <li>1. Open WhatsApp on the phone with the bot's number</li>
-            <li>2. Tap <b>Settings</b>, then <b>Linked devices</b></li>
-            <li>3. Tap <b>Link a device</b> and point the phone at this screen</li>
-          </ol>
-          <p className="flex items-center gap-2 text-sm" style={{ color: C.green }}><Link2 className="h-4 w-4" /> Linking keeps the phone's WhatsApp working as normal</p>
+          {mode === 'qr' ? (
+            <ol className="space-y-4 text-[17px]" style={{ color: '#3b4a54' }}>
+              <li>1. Open WhatsApp on the phone with the bot's number</li>
+              <li>2. Tap <b>Settings</b>, then <b>Linked devices</b></li>
+              <li>3. Tap <b>Link a device</b> and point the phone at this screen</li>
+            </ol>
+          ) : (
+            <ol className="space-y-4 text-[17px]" style={{ color: '#3b4a54' }}>
+              <li>1. Enter the bot's number and get a code</li>
+              <li>2. On that phone: <b>Settings</b> → <b>Linked devices</b> → <b>Link a device</b></li>
+              <li>3. Tap <b>Link with phone number instead</b> and type the code (or tap the WhatsApp notification)</li>
+            </ol>
+          )}
+          <button onClick={() => setMode(mode === 'qr' ? 'code' : 'qr')} className="text-[15px] font-medium" style={{ color: C.chipOnText }}>
+            {mode === 'qr' ? 'Link with phone number instead' : 'Scan a QR code instead'}
+          </button>
+          <p className="flex items-center gap-2 text-sm" style={{ color: C.muted }}><Link2 className="h-4 w-4" /> Linking keeps the phone's WhatsApp working as normal</p>
         </div>
-        <LinkQr onLinked={onLinked} />
+        {mode === 'qr' ? <LinkQr onLinked={onLinked} /> : <PairByCode onLinked={onLinked} />}
       </div>
     </div>
   );
 }
+
+/** Link without a camera: WhatsApp gives an 8-character code to type on the phone. */
+function PairByCode({ onLinked }: { onLinked: () => void }) {
+  const [phone, setPhone] = useState('');
+  const [code, setCode] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [until, setUntil] = useState(0);
+  const [, tick] = useState(0);
+  const digits = phone.replace(/\D/g, '');
+  const full = digits.length === 10 ? `91${digits}` : digits;
+
+  // Watch for the link to complete, and count down the code's life.
+  const poll = useCallback(() => {
+    tick((n) => n + 1);
+    botCall<BotStatusLite>({ view: 'status' }).then((s) => { if (s.whatsapp.linked) onLinked(); }).catch(() => {});
+  }, [onLinked]);
+  usePoll(poll, 3_000, !!code);
+
+  async function getCode() {
+    setBusy(true);
+    try {
+      const r = await botCall<{ code: string }>({ body: { action: 'pair', phone: full } });
+      setCode(r.code);
+      setUntil(Date.now() + 150_000);
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+    setBusy(false);
+  }
+
+  const left = Math.max(0, Math.round((until - Date.now()) / 1000));
+  return (
+    <div className="flex w-[264px] flex-col items-center gap-4 text-center">
+      {code && left > 0 ? (
+        <>
+          <div className="text-sm" style={{ color: C.muted }}>Type this code on the phone</div>
+          <div className="select-all rounded-lg px-4 py-3 font-mono text-[28px] font-semibold tracking-[0.2em]" style={{ background: C.panel, color: C.ink }}>
+            {code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code}
+          </div>
+          <div className="text-xs" style={{ color: C.muted }}>Valid for about {left} s · waiting for the phone…</div>
+          <button onClick={getCode} disabled={busy} className="text-sm font-medium" style={{ color: C.chipOnText }}>Get a new code</button>
+        </>
+      ) : (
+        <>
+          <label className="w-full text-left text-xs" style={{ color: C.muted }} htmlFor="wa-pair-phone">Bot's WhatsApp number (with country code)</label>
+          <input id="wa-pair-phone" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && full.length >= 11) getCode(); }}
+            placeholder="91 98765 43210" className="h-10 w-full rounded-lg px-3 text-[15px] outline-none" style={{ background: C.panel }} />
+          <button onClick={getCode} disabled={busy || full.length < 11 || full.length > 15}
+            className="flex h-10 w-full items-center justify-center gap-2 rounded-full text-sm font-medium text-white disabled:opacity-40" style={{ background: C.green }}>
+            {busy && <Spinner className="h-4 w-4" />} {busy ? 'Getting a code…' : code ? 'Code expired: get a new one' : 'Get code'}
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
+type BotStatusLite = { whatsapp: { linked: boolean } };
 
 function Conversation({ chat, bot, onBack, onChanged }: { chat: Chat; bot: Bot; onBack: () => void; onChanged: () => void }) {
   const [msgs, setMsgs] = useState<Msg[] | null>(null);
