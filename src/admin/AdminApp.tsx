@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import {
-  Activity, BarChart3, MailCheck, Inbox, Gauge, LayoutGrid, Megaphone, Bell, Building2, Globe, LayoutDashboard, LogOut, Mail, Menu, MessageCircle, MessagesSquare, Newspaper, ShieldCheck, Smartphone, UserCheck, Users, Video, X,
+  Activity, BadgeCheck, BarChart3, MailCheck, Inbox, Gauge, LayoutGrid, Megaphone, Bell, Building2, Globe, LayoutDashboard, LogOut, Mail, Menu, MessageCircle, MessagesSquare, Newspaper, ShieldCheck, Smartphone, UserCheck, Users, Video, X,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Toaster } from '@/components/ui/sonner';
@@ -26,6 +26,7 @@ import Verification from './pages/Verification';
 import HomeTiles from './pages/HomeTiles';
 import FreeLimits from './pages/FreeLimits';
 import Ads from './pages/Ads';
+import Advertisers from './pages/Advertisers';
 import ActivityLog from './pages/Activity';
 import ContactMessages from './pages/ContactMessages';
 import ContactMessage from './pages/ContactMessage';
@@ -41,6 +42,7 @@ const NAV = [
   { to: 'home-tiles', label: 'Home tiles', icon: LayoutGrid, element: <HomeTiles /> },
   { to: 'free-limits', label: 'Free user limits', icon: Gauge, element: <FreeLimits /> },
   { to: 'ads', label: 'Ads', icon: Megaphone, element: <Ads /> },
+  { to: 'advertisers', label: 'Advertisers', icon: BadgeCheck, element: <Advertisers /> },
   { to: 'login-access', label: 'Login activity', icon: UserCheck, element: <LoginAccess /> },
   { to: 'notifications', label: 'Notifications', icon: Bell, element: <Notifications /> },
   { to: 'email', label: 'Email', icon: Mail, element: <EmailPage /> },

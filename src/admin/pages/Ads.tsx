@@ -1,6 +1,7 @@
 import { PointerEvent as ReactPointerEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, BarChart3, Bell, CalendarDays, Home, ImagePlus, Menu, Pencil, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import { addDays, differenceInCalendarDays, format, startOfDay } from 'date-fns';
+import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -125,19 +126,23 @@ export default function Ads() {
   const [stats, setStats] = useState<Record<string, AdStats> | null>(null);
 
   const [usingTables, setUsingTables] = useState(false);
+  // Ads booked by advertisers on ads.icopedia.co: the campaign engine owns these rows
+  // (backend migration 20261208160000), so they're managed on the Advertisers page.
+  const [managed, setManaged] = useState<Set<string>>(new Set());
 
   const load = useCallback(async () => {
     // Views first; fall back to the tables if the views aren't installed yet.
     const probe = await supabase.from(VIEWS.settings).select('cols').limit(1);
     T = missing(probe.error?.message) ? TABLES : VIEWS;
     setUsingTables(T === TABLES);
-    const [s, sl, a, t, st] = await Promise.all([
+    const [s, sl, a, t, st, eng] = await Promise.all([
       supabase.from(T.settings).select('direct_enabled, sponsor_enabled, google_enabled, cols, rows, min_height').maybeSingle(),
       supabase.from(T.slots).select('id, x, y, w, h, scrollable, active').order('y').order('x'),
       supabase.from(T.ads).select('*').order('sort').order('created_at'),
       // For the phone preview: which Home tiles free users see.
       supabase.from('home_tiles').select('key, label, visible_for_free'),
       supabase.rpc('admin_promo_stats', { p_days: STATS_DAYS }),
+      supabase.rpc('promo_engine_live'),
     ]);
     const err = s.error ?? sl.error ?? a.error;
     if (err) {
@@ -156,6 +161,7 @@ export default function Ads() {
     setAds((a.data ?? []) as Ad[]);
     setTiles(t.error ? null : ((t.data ?? []) as HomeTile[]));
     setStats(st.error ? null : ((st.data as { ads?: Record<string, AdStats> } | null)?.ads ?? {}));
+    setManaged(new Set(eng.error ? [] : ((eng.data as { managed?: string[] } | null)?.managed ?? [])));
   }, []);
   useEffect(() => { load(); }, [load]);
 
@@ -192,6 +198,7 @@ export default function Ads() {
                 ads={ads.filter((a) => a.slot_id === selectedSlot.id)}
                 allAds={ads}
                 stats={stats}
+                managed={managed}
                 onChanged={load}
                 onDeleted={() => { setSelected(null); load(); }}
                 onBack={() => setSelected(null)}
@@ -693,9 +700,9 @@ function GridSettings({ settings, slots, onSaved }: { settings: Settings; slots:
 
 // ------------------------------------------------------------------- slot
 
-function SlotPanel({ slot, tiles, settings, slots, ads, allAds, stats, onChanged, onDeleted, onBack }: {
+function SlotPanel({ slot, tiles, settings, slots, ads, allAds, stats, managed, onChanged, onDeleted, onBack }: {
   slot: Slot; tiles: HomeTile[] | null; settings: Settings; slots: Slot[]; ads: Ad[]; allAds: Ad[];
-  stats: Record<string, AdStats> | null;
+  stats: Record<string, AdStats> | null; managed: Set<string>;
   onChanged: () => void; onDeleted: () => void; onBack: () => void;
 }) {
   const spec = creativeSpec(slot, settings, tiles);
@@ -826,6 +833,20 @@ function SlotPanel({ slot, tiles, settings, slots, ads, allAds, stats, onChanged
             <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200">
               {ads.map((ad, i) => {
                 const st = rotationStatus(ad, ads, slot.scrollable, settings);
+                if (managed.has(ad.id)) return (
+                  <li key={ad.id} className="flex items-center gap-3 p-3">
+                    <div className="h-12 w-16 shrink-0 overflow-hidden rounded border border-slate-200 bg-slate-50"><AdThumb ad={ad} /></div>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-medium text-slate-900">{ad.sponsor_name} · {ad.title}</div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                        <Pill tone="blue">Advertiser campaign</Pill>
+                        <Pill tone={st.tone}>{st.label}</Pill>
+                        <span className="text-xs text-slate-500">Targeting, hours and caps apply per person</span>
+                      </div>
+                    </div>
+                    <Link to="/admin/advertisers" className="text-sm font-medium text-slate-900 underline underline-offset-2">Manage</Link>
+                  </li>
+                );
                 return (
                   <li key={ad.id} className="flex items-center gap-3 p-3 hover:bg-slate-50">
                     <button type="button" onClick={() => setEditing(ad)} aria-label={`Edit ${ad.title || ad.sponsor_name || 'ad'}`}
